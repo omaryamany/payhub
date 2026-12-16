@@ -38,7 +38,7 @@ export class CatalogService {
         fee: Number(r.customer_fee), commission: { bp: r.agent_bp ?? 0, fixed: Number(r.agent_fixed ?? 0) },
       });
     }
-    return [...cats.values()];
+    return { items: [...cats.values()] };
   }
 
   // ------------------------------------------------------------------ admin

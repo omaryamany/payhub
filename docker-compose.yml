@@ -1,0 +1,13 @@
+# بيئة تطوير فقط: قاعدة بيانات MySQL محلية.
+# في الإنتاج استخدم MySQL مُدارة (RDS / Cloud SQL) مع TLS ونسخ احتياطي مشفّر.
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: payhub-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootdev}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--sql-mode=STRICT_ALL_TABLES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO"]
+    ports: ["127.0.0.1:3306:3306"]
+    volumes: [payhub-mysql:/var/lib/mysql]
+volumes:
+  payhub-mysql:
