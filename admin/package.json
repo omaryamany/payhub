@@ -1,0 +1,28 @@
+{
+  "name": "payhub-admin",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@fontsource/cairo": "^5.3.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4"
+  },
+  "private": true,
+  "type": "module"
+}

@@ -34,7 +34,7 @@ export function assertStrongPassword(pw: string, opts: { minLength: number; forb
   if (!ok) {
     throw Errors.badRequest(
       'WEAK_PASSWORD',
-      `كلمة السر لازم تكون ${opts.minLength} حروف على الأقل وفيها حروف وأرقام ومتكونش سهلة التخمين`,
+      `كلمة السر لازم تكون ${opts.minLength} حروف على الأقل، فيها حروف وأرقام، وما يكونش فيها اسمك أو بريدك ومتكونش سهلة التخمين`,
     );
   }
 }

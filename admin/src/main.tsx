@@ -1,0 +1,55 @@
+import '@fontsource/cairo/400.css';
+import '@fontsource/cairo/600.css';
+import '@fontsource/cairo/700.css';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { Layout } from './components/Layout';
+import { AgentDetailPage, AgentsPage } from './pages/Agents';
+import { DashboardPage } from './pages/Dashboard';
+import { ChangePasswordPage, LoginPage } from './pages/Login';
+import { ProvidersPage, TopupsPage, TransactionDetailPage, TransactionsPage } from './pages/Operations';
+import { AdminsPage, AuditPage, LedgerPage, ServicesPage } from './pages/Settings';
+import './styles.css';
+
+function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
+  const { can } = useAuth();
+  return can(perm) ? <>{children}</> : <div className="alert bad">ليس لديك صلاحية لهذه الصفحة</div>;
+}
+
+function App() {
+  const { me, loading, can } = useAuth();
+  if (loading) return <div className="splash">PayHub</div>;
+  if (!me) return <LoginPage />;
+  if (me.must_change_password) return <ChangePasswordPage />;
+
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={can('dashboard.view') ? <DashboardPage /> : <Navigate to="/transactions" />} />
+        <Route path="transactions" element={<Guard perm="transactions.view"><TransactionsPage /></Guard>} />
+        <Route path="transactions/:id" element={<Guard perm="transactions.view"><TransactionDetailPage /></Guard>} />
+        <Route path="agents" element={<Guard perm="agents.view"><AgentsPage /></Guard>} />
+        <Route path="agents/:id" element={<Guard perm="agents.view"><AgentDetailPage /></Guard>} />
+        <Route path="topups" element={<Guard perm="topups.view"><TopupsPage /></Guard>} />
+        <Route path="providers" element={<Guard perm="providers.view"><ProvidersPage /></Guard>} />
+        <Route path="services" element={<Guard perm="services.view"><ServicesPage /></Guard>} />
+        <Route path="ledger" element={<Guard perm="ledger.view"><LedgerPage /></Guard>} />
+        <Route path="audit" element={<Guard perm="audit.view"><AuditPage /></Guard>} />
+        <Route path="admins" element={<Guard perm="admins.manage"><AdminsPage /></Guard>} />
+        <Route path="*" element={<Navigate to="/" />} />
+      </Route>
+    </Routes>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    </BrowserRouter>
+  </StrictMode>,
+);

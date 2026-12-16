@@ -6,7 +6,7 @@ CONTAINER="${MYSQL_CONTAINER:-payhub-mysql}"
 ROOT_PW="${MYSQL_ROOT_PASSWORD:-rootdev}"
 APP_PW="${APP_DB_PASSWORD:-devpass_payhub_app}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-mysql_exec() { docker exec -i "$CONTAINER" mysql -uroot -p"$ROOT_PW" "$@" 2>&1 | grep -v "Using a password" || true; }
+mysql_exec() { docker exec -i "$CONTAINER" mysql --default-character-set=utf8mb4 -uroot -p"$ROOT_PW" "$@" 2>&1 | grep -v "Using a password" || true; }
 
 mysql_exec -e "DROP DATABASE IF EXISTS payhub;"
 mysql_exec < "$DIR/schema.sql"
