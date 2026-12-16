@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../core/catalog_store.dart';
 import '../core/models.dart';
 import '../core/session.dart';
+import '../theme.dart';
+import 'history_screen.dart';
 import 'pay_screen.dart';
+import 'profile_screen.dart';
+import 'services_screens.dart';
+import 'wallet_screen.dart';
 import 'widgets.dart';
 
 class HomeShell extends StatefulWidget {
@@ -14,361 +19,420 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    CatalogStore.instance.load();
+  }
+
+  void _go(int i) => setState(() => _tab = i);
+
   @override
   Widget build(BuildContext context) {
-    final pages = [const ServicesTab(), const HistoryTab(), const WalletTab()];
     return Scaffold(
-      appBar: AppBar(
-        title: ListenableBuilder(
-          listenable: Session.instance,
-          builder: (_, _) => Text(Session.instance.me?.shopName ?? 'PayHub'),
+      body: IndexedStack(index: _tab, children: [
+        HomeTab(onSeeAll: () => _go(1), onWallet: () => _go(2)),
+        const HistoryTab(),
+        const WalletTab(),
+        const ProfileTab(),
+      ]),
+      bottomNavigationBar: DecoratedBox(
+        decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.border))),
+        child: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: _go,
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'الرئيسية'),
+            NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long_rounded), label: 'العمليات'),
+            NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet_rounded), label: 'المحفظة'),
+            NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'حسابي'),
+          ],
         ),
-        actions: [
-          IconButton(
-            tooltip: 'تسجيل خروج',
-            icon: const Icon(Icons.logout),
-            onPressed: () async {
-              final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
-                title: const Text('تسجيل خروج؟'),
-                actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('خروج'))],
-              ));
-              if (ok == true) await Session.instance.logout();
+      ),
+    );
+  }
+}
+
+// ======================================================================= home
+class HomeTab extends StatefulWidget {
+  const HomeTab({super.key, required this.onSeeAll, required this.onWallet});
+  final VoidCallback onSeeAll;
+  final VoidCallback onWallet;
+  @override
+  State<HomeTab> createState() => _HomeTabState();
+}
+
+class _HomeTabState extends State<HomeTab> {
+  Summary? _summary;
+  List<TxView>? _recent;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    dataChanged.addListener(_load);
+  }
+
+  @override
+  void dispose() {
+    dataChanged.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await Future.wait([
+        Session.instance.api.get('/agent/v1/summary'),
+        Session.instance.api.get('/agent/v1/payments'),
+        Session.instance.refreshMe().then((_) => <String, dynamic>{}),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _summary = Summary(r[0]);
+        _recent = (r[1]['items'] as List).take(5).map((e) => TxView(e as Map<String, dynamic>)).toList();
+        _error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
+
+  Future<void> _refresh() => Future.wait([_load(), CatalogStore.instance.load(force: true)]);
+
+  Future<void> _openPay(ServiceItem s) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => PayScreen(service: s)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _summary;
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: CustomScrollView(slivers: [
+        SliverToBoxAdapter(child: _Header(onTopup: () => showTopupSheet(context), onStatement: widget.onWallet)),
+        if (_error != null && s == null) SliverToBoxAdapter(child: ErrorRetry(error: _error!, onRetry: _load)),
+        if (s != null) ...[
+          SliverToBoxAdapter(child: _TodayStats(s: s)),
+          SliverToBoxAdapter(child: _WeekChart(s: s)),
+        ] else if (_error == null)
+          const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))),
+        SliverToBoxAdapter(
+          child: ListenableBuilder(
+            listenable: CatalogStore.instance,
+            builder: (context, _) {
+              final store = CatalogStore.instance;
+              if (store.categories.isEmpty) {
+                if (store.error != null) return ErrorRetry(error: store.error!, onRetry: () => store.load(force: true));
+                return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
+              }
+              final quick = (s?.topServices ?? const <String>[]).map(store.find).whereType<ServiceItem>().toList();
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const SizedBox(height: 16),
+                Padding(
+                  padding: AppSpace.page,
+                  child: _SearchBox(onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ServiceSearchScreen()))),
+                ),
+                if (quick.isNotEmpty) ...[
+                  const SectionTitle('الأكثر استخدامًا'),
+                  Panel(
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      for (final q in quick) Expanded(child: ServiceTile(service: q, onTap: () => _openPay(q))),
+                      for (var i = quick.length; i < 4; i++) const Expanded(child: SizedBox()),
+                    ]),
+                  ),
+                ],
+                for (final c in store.categories) ...[
+                  SectionTitle(
+                    c.name,
+                    action: c.services.length > 8 ? 'الكل' : null,
+                    onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CategoryScreen(category: c))),
+                  ),
+                  Panel(
+                    padding: const EdgeInsets.fromLTRB(6, 14, 6, 4),
+                    child: ServiceGrid(services: c.services.take(8).toList(), onTap: _openPay),
+                  ),
+                ],
+              ]);
             },
           ),
-        ],
-      ),
-      body: pages[_tab],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.apps), label: 'الخدمات'),
-          NavigationDestination(icon: Icon(Icons.receipt_long), label: 'العمليات'),
-          NavigationDestination(icon: Icon(Icons.account_balance_wallet), label: 'المحفظة'),
-        ],
-      ),
-    );
-  }
-}
-
-class BalanceCard extends StatelessWidget {
-  const BalanceCard({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Session.instance,
-      builder: (_, _) {
-        final me = Session.instance.me;
-        return Container(
-          margin: const EdgeInsets.all(16),
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: [Color(0xFF10233F), brand]),
-            borderRadius: BorderRadius.circular(16),
+        ),
+        if (_recent != null) ...[
+          SliverToBoxAdapter(child: SectionTitle('آخر العمليات', action: _recent!.isEmpty ? null : 'عرض الكل', onAction: widget.onSeeAll)),
+          SliverToBoxAdapter(
+            child: _recent!.isEmpty
+                ? const Panel(child: EmptyState(icon: Icons.receipt_long_outlined, text: 'لسه ما عملتش عمليات. اختار خدمة من فوق وابدأ.'))
+                : Panel(
+                    padding: EdgeInsets.zero,
+                    child: Column(children: [
+                      for (var i = 0; i < _recent!.length; i++) ...[
+                        if (i > 0) const Divider(indent: 72),
+                        TxTile(tx: _recent![i], onChanged: _load),
+                      ],
+                    ]),
+                  ),
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('رصيد المحفظة', style: TextStyle(color: Colors.white70)),
-            const SizedBox(height: 4),
-            Text(me == null ? '—' : money(me.balance), style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Text(me == null ? '' : 'وكيل ${me.code} • شريحة ${me.tier}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-          ]),
-        );
-      },
+        ],
+        const SliverToBoxAdapter(child: SizedBox(height: 28)),
+      ]),
     );
   }
 }
 
-class ServicesTab extends StatefulWidget {
-  const ServicesTab({super.key});
-  @override
-  State<ServicesTab> createState() => _ServicesTabState();
-}
-
-class _ServicesTabState extends State<ServicesTab> {
-  late Future<List<Category>> _catalog = _load();
-
-  Future<List<Category>> _load() async {
-    final r = await Session.instance.api.get('/agent/v1/catalog');
-    return (r['items'] as List).map((e) => Category(e as Map<String, dynamic>)).toList();
-  }
+class _Header extends StatelessWidget {
+  const _Header({required this.onTopup, required this.onStatement});
+  final VoidCallback onTopup;
+  final VoidCallback onStatement;
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        await Session.instance.refreshMe();
-        setState(() => _catalog = _load());
-        await _catalog;
-      },
-      child: FutureBuilder<List<Category>>(
-        future: _catalog,
-        builder: (context, snap) => ListView(children: [
-          const BalanceCard(),
-          if (snap.hasError) Padding(padding: const EdgeInsets.all(16), child: Text(errorText(snap.error!), style: const TextStyle(color: badColor))),
-          if (!snap.hasData && !snap.hasError) const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
-          for (final c in snap.data ?? <Category>[]) ...[
-            Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 4), child: Text(c.name, style: Theme.of(context).textTheme.titleMedium)),
-            GridView.count(
-              crossAxisCount: 3,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              childAspectRatio: 1.05,
-              children: c.services.map((s) => _ServiceTile(service: s)).toList(),
+    final top = MediaQuery.paddingOf(context).top;
+    return Container(
+      padding: EdgeInsets.fromLTRB(20, top + 14, 20, 22),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(begin: Alignment.topRight, end: Alignment.bottomLeft, colors: [AppColors.brandDark, AppColors.brand]),
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+      ),
+      child: ListenableBuilder(
+        listenable: Listenable.merge([Session.instance, hideBalance]),
+        builder: (context, _) {
+          final me = Session.instance.me;
+          final hidden = hideBalance.value;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              CircleAvatar(
+                radius: 21,
+                backgroundColor: Colors.white.withValues(alpha: .16),
+                child: const Icon(Icons.storefront_rounded, color: Colors.white, size: 22),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_greeting(), style: TextStyle(color: Colors.white.withValues(alpha: .75), fontSize: 12.5)),
+                  Text(me?.shopName ?? '', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w700)),
+                ]),
+              ),
+              if (me != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: Colors.white.withValues(alpha: .14), borderRadius: BorderRadius.circular(20)),
+                  child: Text('كود ${me.code}', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+            ]),
+            const SizedBox(height: 22),
+            Row(children: [
+              Text('رصيد المحفظة', style: TextStyle(color: Colors.white.withValues(alpha: .78))),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: hidden ? 'إظهار الرصيد' : 'إخفاء الرصيد',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => hideBalance.value = !hidden,
+                icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined, color: Colors.white70, size: 20),
+              ),
+            ]),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              child: Text(
+                me == null ? '—' : (hidden ? '• • • • • •' : money(me.balance)),
+                key: ValueKey(hidden),
+                style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w700, height: 1.25),
+              ),
             ),
-          ],
-        ]),
+            const SizedBox(height: 18),
+            Row(children: [
+              Expanded(child: _HeaderButton(icon: Icons.add_card_rounded, label: 'شحن الرصيد', onTap: onTopup, primary: true)),
+              const SizedBox(width: 10),
+              Expanded(child: _HeaderButton(icon: Icons.receipt_rounded, label: 'كشف الحساب', onTap: onStatement)),
+            ]),
+          ]);
+        },
       ),
     );
   }
+
+  static String _greeting() => DateTime.now().hour < 12 ? 'صباح الخير' : 'مساء الخير';
 }
 
-class _ServiceTile extends StatelessWidget {
-  const _ServiceTile({required this.service});
-  final ServiceItem service;
-  IconData get _icon => switch (service.kind) { 'TOPUP' => Icons.phone_iphone, 'BILL' => Icons.receipt, _ => Icons.card_giftcard };
+class _HeaderButton extends StatelessWidget {
+  const _HeaderButton({required this.icon, required this.label, required this.onTap, this.primary = false});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool primary;
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => Material(
+        color: primary ? Colors.white : Colors.white.withValues(alpha: .14),
+        borderRadius: BorderRadius.circular(14),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PayScreen(service: service))),
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(_icon, color: brand, size: 30),
-              const SizedBox(height: 6),
-              Text(service.name, textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: SizedBox(
+            height: 46,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 19, color: primary ? brand : Colors.white),
+              const SizedBox(width: 8),
+              Text(label, style: TextStyle(color: primary ? brand : Colors.white, fontWeight: FontWeight.w700)),
             ]),
           ),
         ),
       );
 }
 
-// ======================================================================= history
-class HistoryTab extends StatefulWidget {
-  const HistoryTab({super.key});
-  @override
-  State<HistoryTab> createState() => _HistoryTabState();
-}
-
-class _HistoryTabState extends State<HistoryTab> {
-  final List<TxView> _items = [];
-  int? _next;
-  bool _loading = false;
-  bool _done = false;
-  Object? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _more();
-  }
-
-  Future<void> _more({bool reset = false}) async {
-    if (_loading || (_done && !reset)) return;
-    setState(() { _loading = true; _error = null; });
-    try {
-      final r = await Session.instance.api.get('/agent/v1/payments${!reset && _next != null ? '?before=$_next' : ''}');
-      final items = (r['items'] as List).map((e) => TxView(e as Map<String, dynamic>)).toList();
-      setState(() {
-        if (reset) _items.clear();
-        _items.addAll(items);
-        _next = (r['nextBefore'] as num?)?.toInt();
-        _done = _next == null;
-      });
-    } catch (e) {
-      setState(() => _error = e);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
+class _TodayStats extends StatelessWidget {
+  const _TodayStats({required this.s});
+  final Summary s;
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () => _more(reset: true),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (n) {
-          if (n.metrics.pixels > n.metrics.maxScrollExtent - 200) _more();
-          return false;
-        },
-        child: ListView.separated(
-          itemCount: _items.length + 1,
-          separatorBuilder: (_, _) => const Divider(height: 1),
-          itemBuilder: (context, i) {
-            if (i == _items.length) {
-              if (_error != null) return Padding(padding: const EdgeInsets.all(16), child: Text(errorText(_error!)));
-              if (_loading) return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()));
-              if (_items.isEmpty) return const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('لا توجد عمليات')));
-              return const SizedBox(height: 24);
-            }
-            final t = _items[i];
-            return ListTile(
-              title: Text(t.serviceName),
-              subtitle: Text('${t.account}  •  ${dateText(t.createdAt)}', textDirection: TextDirection.rtl),
-              trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text(money(t.total), style: const TextStyle(fontWeight: FontWeight.bold)),
-                StatusChip(t.status),
-              ]),
-              onTap: () async {
-                final fresh = await Session.instance.api.get('/agent/v1/payments/${t.ref}');
-                if (context.mounted) await Navigator.push(context, MaterialPageRoute(builder: (_) => ReceiptScreen(tx: TxView(fresh))));
-              },
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-// ======================================================================= wallet
-class WalletTab extends StatefulWidget {
-  const WalletTab({super.key});
-  @override
-  State<WalletTab> createState() => _WalletTabState();
-}
-
-class _WalletTabState extends State<WalletTab> {
-  late Future<Map<String, dynamic>> _stmt = Session.instance.api.get('/agent/v1/wallet/statement');
-
-  @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        await Session.instance.refreshMe();
-        setState(() => _stmt = Session.instance.api.get('/agent/v1/wallet/statement'));
-      },
-      child: ListView(children: [
-        const BalanceCard(),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
-            Expanded(child: FilledButton.icon(onPressed: () => _topup(context), icon: const Icon(Icons.add), label: const Text('طلب شحن رصيد'))),
-            const SizedBox(width: 8),
-            Expanded(child: OutlinedButton.icon(onPressed: () => _changePin(context), icon: const Icon(Icons.pin), label: const Text('تغيير الرقم السري'))),
-          ]),
-        ),
-        const Padding(padding: EdgeInsets.fromLTRB(16, 20, 16, 4), child: Text('كشف الحساب', style: TextStyle(fontWeight: FontWeight.bold))),
-        FutureBuilder<Map<String, dynamic>>(
-          future: _stmt,
-          builder: (_, snap) {
-            if (snap.hasError) return Padding(padding: const EdgeInsets.all(16), child: Text(errorText(snap.error!)));
-            if (!snap.hasData) return const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()));
-            final items = snap.data!['items'] as List;
-            if (items.isEmpty) return const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('لا توجد حركات')));
-            return Column(children: [
-              for (final raw in items)
-                ListTile(
-                  dense: true,
-                  title: Text(raw['description'] as String? ?? ''),
-                  subtitle: Text(dateText(raw['at'] as String)),
-                  trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(money(raw['amount'] as num), textDirection: TextDirection.ltr,
-                        style: TextStyle(color: (raw['amount'] as num) < 0 ? badColor : goodColor, fontWeight: FontWeight.bold)),
-                    Text('الرصيد ${money(raw['balanceAfter'] as num)}', style: const TextStyle(fontSize: 11, color: Colors.black54)),
-                  ]),
-                ),
-            ]);
-          },
-        ),
-      ]),
-    );
-  }
-
-  Future<void> _topup(BuildContext context) async {
-    await showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (_) => const _TopupSheet());
-  }
-
-  Future<void> _changePin(BuildContext context) async {
-    final current = await askPin(context, title: 'الرقم السري الحالي');
-    if (current == null || !context.mounted) return;
-    final next = await askPin(context, title: 'الرقم السري الجديد');
-    if (next == null || !context.mounted) return;
-    final again = await askPin(context, title: 'أكد الرقم السري الجديد');
-    if (again == null || !context.mounted) return;
-    if (again != next) return showError(context, Exception('mismatch'));
-    try {
-      await Session.instance.api.postSigned('/agent/v1/auth/change-pin', {'currentPin': current, 'newPin': next});
-      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تغيير الرقم السري')));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
-}
-
-class _TopupSheet extends StatefulWidget {
-  const _TopupSheet();
-  @override
-  State<_TopupSheet> createState() => _TopupSheetState();
-}
-
-class _TopupSheetState extends State<_TopupSheet> {
-  final _form = GlobalKey<FormState>();
-  final _amount = TextEditingController();
-  final _ref = TextEditingController();
-  String _method = 'INSTAPAY';
-  bool _busy = false;
-
-  Future<void> _submit() async {
-    if (!_form.currentState!.validate()) return;
-    setState(() => _busy = true);
-    try {
-      await Session.instance.api.postSigned('/agent/v1/topup-requests', {
-        'amount': toPiasters(_amount.text),
-        'method': _method,
-        'externalRef': _ref.text.trim(),
-      });
-      if (!mounted) return;
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إرسال الطلب — هيتراجع من المالية ويتضاف لرصيدك')));
-    } catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
+    final used = s.dailyLimit == 0 ? 0.0 : s.usedToday / s.dailyLimit;
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: Form(
-        key: _form,
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text('طلب شحن رصيد', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 4),
-          const Text('حوّل المبلغ لحساب الشركة الأول، وبعدين اكتب رقم مرجع التحويل.', style: TextStyle(color: Colors.black54)),
-          const SizedBox(height: 16),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'INSTAPAY', label: Text('InstaPay')),
-              ButtonSegment(value: 'BANK_TRANSFER', label: Text('تحويل بنكي')),
-              ButtonSegment(value: 'CASH_DEPOSIT', label: Text('إيداع')),
-            ],
-            selected: {_method},
-            onSelectionChanged: (v) => setState(() => _method = v.first),
-          ),
+      padding: const EdgeInsets.only(top: 16),
+      child: Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('النهارده', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
           const SizedBox(height: 12),
-          TextFormField(
-            controller: _amount,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(labelText: 'المبلغ (ج.م)'),
-            validator: (v) => (toPiasters(v ?? '') ?? 0) <= 0 ? 'مبلغ غير صحيح' : null,
-          ),
-          TextFormField(
-            controller: _ref,
-            textDirection: TextDirection.ltr,
-            inputFormatters: [LengthLimitingTextInputFormatter(80)],
-            decoration: const InputDecoration(labelText: 'رقم مرجع التحويل'),
-            validator: (v) => (v ?? '').trim().length < 3 ? 'مطلوب' : null,
+          IntrinsicHeight(
+            child: Row(children: [
+              Expanded(child: _Stat(label: 'المبيعات', value: moneyShort(s.todayAmount))),
+              const VerticalDivider(width: 20),
+              Expanded(child: _Stat(label: 'عمولتك', value: moneyShort(s.todayCommission), color: goodColor)),
+              const VerticalDivider(width: 20),
+              Expanded(child: _Stat(label: 'عمليات ناجحة', value: '${s.todayCount}')),
+            ]),
           ),
           const SizedBox(height: 16),
-          LoadingButton(label: 'إرسال', busy: _busy, onPressed: _submit),
+          Row(children: [
+            const Expanded(child: Text('الحد اليومي المتبقي', style: TextStyle(fontSize: 12.5, color: AppColors.text2))),
+            Text('${moneyShort(s.remainingToday)} من ${moneyShort(s.dailyLimit)}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ]),
+          const SizedBox(height: 6),
+          Meter(value: used, color: used > .85 ? warnColor : brand),
+          const SizedBox(height: 10),
+          Row(children: [
+            const Icon(Icons.trending_up_rounded, size: 16, color: goodColor),
+            const SizedBox(width: 6),
+            Text('عمولتك الشهر ده: ${money(s.monthCommission)}', style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
+          ]),
         ]),
       ),
     );
   }
+}
+
+class _Stat extends StatelessWidget {
+  const _Stat({required this.label, required this.value, this.color});
+  final String label;
+  final String value;
+  final Color? color;
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: const TextStyle(fontSize: 12, color: AppColors.text2)),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: color)),
+        ),
+      ]);
+}
+
+/// مبيعات آخر 7 أيام: عمود لكل يوم، والضغط على اليوم يظهر تفاصيله فوق
+class _WeekChart extends StatefulWidget {
+  const _WeekChart({required this.s});
+  final Summary s;
+  @override
+  State<_WeekChart> createState() => _WeekChartState();
+}
+
+class _WeekChartState extends State<_WeekChart> {
+  int? _sel;
+
+  @override
+  Widget build(BuildContext context) {
+    final week = widget.s.week;
+    if (week.isEmpty) return const SizedBox();
+    final maxV = week.map((d) => d.amount).fold<int>(0, (a, b) => a > b ? a : b);
+    final last = week.length - 1;
+    final sel = _sel ?? last;
+    final d = week[sel];
+    const plotH = 96.0;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const Expanded(child: Text('مبيعات آخر 7 أيام', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+            Text(sel == last ? 'النهارده' : weekdayShort(d.day), style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
+          ]),
+          const SizedBox(height: 4),
+          Text.rich(TextSpan(children: [
+            TextSpan(text: money(d.amount), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            TextSpan(text: '   ${d.count} عملية • عمولة ${moneyShort(d.commission)}', style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
+          ])),
+          const SizedBox(height: 14),
+          Semantics(
+            label: 'مبيعات آخر 7 أيام: ${week.map((w) => '${weekdayShort(w.day)} ${moneyShort(w.amount)}').join('، ')}',
+            child: SizedBox(
+              height: plotH + 24,
+              child: Directionality(
+                // الأيام بالترتيب من اليمين للشمال زي القراءة، والنهارده آخر عمود
+                textDirection: TextDirection.rtl,
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  for (var i = 0; i < week.length; i++)
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _sel = i),
+                        child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 250),
+                            width: 22,
+                            height: maxV == 0 ? 3 : (week[i].amount / maxV * plotH).clamp(3, plotH).toDouble(),
+                            decoration: BoxDecoration(
+                              color: i == sel ? brand : brand.withValues(alpha: .28),
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                            ),
+                          ),
+                          Container(height: 1, color: AppColors.border),
+                          const SizedBox(height: 4),
+                          Text(
+                            i == last ? 'اليوم' : weekdayShort(week[i].day),
+                            style: TextStyle(fontSize: 11, color: i == sel ? AppColors.text : AppColors.text2, fontWeight: i == sel ? FontWeight.w700 : FontWeight.w500),
+                          ),
+                        ]),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _SearchBox extends StatelessWidget {
+  const _SearchBox({required this.onTap});
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Material(
+        color: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: AppColors.border)),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: const SizedBox(
+            height: 50,
+            child: Row(children: [
+              SizedBox(width: 14),
+              Icon(Icons.search_rounded, color: AppColors.text2),
+              SizedBox(width: 10),
+              Text('ابحث عن خدمة… فودافون، كهربا، غاز', style: TextStyle(color: AppColors.text2)),
+            ]),
+          ),
+        ),
+      );
 }

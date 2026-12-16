@@ -11,3 +11,6 @@ build/
 .idea/
 .DS_Store
 *.tsbuildinfo
+
+# نسخة الويب المبنية من تطبيق الوكلاء (agent_app/tool/build_web.sh)
+/agent_web/

@@ -1,11 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:uuid/uuid.dart';
 
 import 'secure_store.dart';
@@ -70,11 +69,15 @@ class DeviceIdentity {
   static Future<Map<String, String>> describe() async {
     final info = DeviceInfoPlugin();
     try {
-      if (Platform.isAndroid) {
+      if (kIsWeb) {
+        final w = await info.webBrowserInfo;
+        return {'model': 'متصفح ${w.browserName.name}', 'osVersion': 'Web'};
+      }
+      if (defaultTargetPlatform == TargetPlatform.android) {
         final a = await info.androidInfo;
         return {'model': '${a.manufacturer} ${a.model}', 'osVersion': 'Android ${a.version.release}'};
       }
-      if (Platform.isIOS) {
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
         final i = await info.iosInfo;
         return {'model': i.modelName, 'osVersion': 'iOS ${i.systemVersion}'};
       }

@@ -12,6 +12,7 @@ try {
 }
 process.env.NODE_ENV ||= 'production';
 process.env.ADMIN_STATIC_DIR ||= path.join(__dirname, 'admin', 'dist');
+process.env.AGENT_WEB_DIR ||= path.join(__dirname, 'agent_web');
 
 const { createApp, listenTarget } = require('./backend/dist/main');
 const { env } = require('./backend/dist/config/env');

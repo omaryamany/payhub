@@ -9,7 +9,9 @@ import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { firstRunSetup } from './bootstrap';
+import { CryptoService } from './common/crypto/crypto.service';
 import { Database } from './common/db/database';
+import { LedgerService } from './modules/ledger/ledger.service';
 import { env } from './config/env';
 
 export async function createApp() {
@@ -20,13 +22,15 @@ export async function createApp() {
     bodyParser: true,
   });
   app.useLogger(app.get(Logger));
-  await firstRunSetup(app.get(Database));
+  await firstRunSetup(app.get(Database), undefined, { crypto: app.get(CryptoService), ledger: app.get(LedgerService) });
   app.setGlobalPrefix('api');
   app.set('trust proxy', e.TRUST_PROXY); // عدد الـ proxies قدام السيرفر (عشان IP الحقيقي)
   app.disable('x-powered-by');
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS
+  // نسخة الويب من تطبيق الوكلاء تحت /app (للتجربة من المتصفح) — لازم قبل اللوحة عشان الـ SPA fallback بتاعها
+  if (e.AGENT_WEB_DIR && existsSync(join(resolve(e.AGENT_WEB_DIR), 'index.html'))) serveAgentWeb(app, resolve(e.AGENT_WEB_DIR));
   if (e.ADMIN_STATIC_DIR) serveAdmin(app, resolve(e.ADMIN_STATIC_DIR));
 
   app.use(
@@ -85,6 +89,50 @@ function serveAdmin(app: NestExpressApplication, dir: string) {
         res.sendFile(indexFile);
       }),
     );
+  });
+}
+
+/**
+ * تطبيق الوكلاء (Flutter Web) على /app بـ CSP خاصة بيه:
+ * Flutter بيحتاج 'wasm-unsafe-eval' عشان محرك الرسم (CanvasKit)، ومفيش أي سكريبت من برة الدومين.
+ */
+function serveAgentWeb(app: NestExpressApplication, dir: string) {
+  const secure = helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"], scriptSrc: ["'self'", "'wasm-unsafe-eval'"], styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'blob:'], fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+        connectSrc: ["'self'", 'https://fonts.gstatic.com'], workerSrc: ["'self'", 'blob:'], manifestSrc: ["'self'"],
+        objectSrc: ["'none'"], baseUri: ["'self'"], formAction: ["'none'"], frameAncestors: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    hsts: { maxAge: 63072000, includeSubDomains: true, preload: true },
+    referrerPolicy: { policy: 'no-referrer' },
+  });
+  const assets = express.static(dir, {
+    index: false,
+    dotfiles: 'ignore',
+    // أسماء ملفات Flutter مش متغيرة مع كل نسخة → المتصفح يتأكد من السيرفر كل مرة (ETag)
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+  });
+  const indexFile = join(dir, 'index.html');
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path !== '/app' && !req.path.startsWith('/app/')) return next();
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.path === '/app') return res.redirect(301, '/app/');
+    secure(req, res, () => {
+      req.url = req.url.slice('/app'.length) || '/';
+      assets(req, res, () => {
+        if (/\.[a-z0-9]+$/i.test(req.path)) {
+          res.status(404).end();
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.sendFile(indexFile);
+      });
+    });
   });
 }
 

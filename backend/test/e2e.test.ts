@@ -446,6 +446,18 @@ describe('PayHub end-to-end', () => {
     expect((await api('GET', '/admin/me/sessions', { token: second })).body.items.length).toBe(1);
   });
 
+  test('agent home summary: today, limits, week and shortcuts', async () => {
+    const s = await device.get('/agent/v1/summary');
+    expect(s.status).toBe(200);
+    expect(s.body.today.success).toBeGreaterThan(0);
+    expect(s.body.week).toHaveLength(7);
+    expect(s.body.week[6].amount).toBe(s.body.today.amount);
+    expect(s.body.limits.remainingToday).toBe(s.body.limits.daily - s.body.limits.usedToday);
+    expect(s.body.topServices).toContain('VODAFONE_TOPUP');
+    const failed = await device.get('/agent/v1/payments?status=FAILED');
+    expect(failed.body.items.every((i: { status: string }) => i.status === 'FAILED')).toBe(true);
+  });
+
   test('refresh token rotation detects reuse and kills the session family', async () => {
     const r1 = await api('POST', '/agent/v1/auth/refresh', { body: { refreshToken: device.refresh, deviceUid: device.uid } });
     expect(r1.status).toBe(200);

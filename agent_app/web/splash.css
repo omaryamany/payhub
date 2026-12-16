@@ -1,0 +1,6 @@
+html,body{margin:0;height:100%;background:#0B1F3A}
+#splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#fff;font:700 24px system-ui,sans-serif}
+#splash .mark{width:72px;height:72px;border-radius:22px;background:#fff;position:relative;animation:p 1.2s ease-in-out infinite}
+#splash .mark::after{content:"";position:absolute;inset:18px 26px;background:#1757AC;clip-path:polygon(60% 0,0 58%,45% 58%,35% 100%,100% 40%,55% 40%)}
+#splash p{margin:0}
+@keyframes p{50%{transform:scale(.92);opacity:.8}}

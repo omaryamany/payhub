@@ -57,11 +57,18 @@ async function main() {
       }).execute();
       console.log(`Admin created: ${email}\nTemporary password (shown once): ${temp}`);
       console.log('On first login you must set up 2FA (Google Authenticator) and change the password.');
+    } else if (cmd === 'seed-demo') {
+      // بيانات تجريبية للعرض (محل تجريبي بتاريخ عمليات) — للبيئات التجريبية بس
+      const { CryptoService } = await import('./common/crypto/crypto.service');
+      const { LedgerService } = await import('./modules/ledger/ledger.service');
+      const { seedDemo, DEMO_SHOP } = await import('./demo-seed');
+      const created = await seedDemo(database, new CryptoService(), new LedgerService(database));
+      console.log(created ? `Demo shop ready: phone ${DEMO_SHOP.phone}` : 'Demo data already exists (or no admin yet) — nothing changed');
     } else if (cmd === 'verify-audit') {
       const { AuditService } = await import('./common/audit/audit.service');
       console.log(await new AuditService(database).verifyChain());
     } else {
-      throw new Error('commands: db-setup | db-migrate | create-admin | gen-keys | verify-audit');
+      throw new Error('commands: db-setup | db-migrate | create-admin | gen-keys | verify-audit | seed-demo');
     }
   } finally {
     await database.db.destroy();

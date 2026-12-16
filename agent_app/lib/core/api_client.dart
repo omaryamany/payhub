@@ -1,12 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:crypto/crypto.dart' as hash;
 import 'package:dio/dio.dart';
-import 'package:dio/io.dart';
 
 import '../config.dart';
 import 'device_identity.dart';
+import 'http_adapter.dart';
 import 'secure_store.dart';
 
 class ApiException implements Exception {
@@ -38,15 +36,7 @@ class ApiClient {
       validateStatus: (_) => true,
       responseType: ResponseType.plain,
     ));
-    _dio.httpClientAdapter = IOHttpClientAdapter(
-      createHttpClient: () => HttpClient()..badCertificateCallback = (_, _, _) => false,
-      validateCertificate: (cert, host, port) {
-        final pins = AppConfig.certPins;
-        if (pins.isEmpty) return !AppConfig.isProductionBuild || AppConfig.apiBase.startsWith('https://');
-        if (cert == null) return false;
-        return pins.contains(hash.sha256.convert(cert.der).toString());
-      },
-    );
+    configureAdapter(_dio);
   }
 
   static final instance = ApiClient._();

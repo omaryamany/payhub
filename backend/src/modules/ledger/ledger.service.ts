@@ -13,6 +13,8 @@ export interface Posting {
   actorType: ActorType;
   actorId?: number | null;
   lines: PostingLine[];
+  /** للبيانات التجريبية بس (seed-demo): تاريخ القيد. الكود العادي ما يبعتهوش أبدًا */
+  at?: Date;
 }
 
 export const SYS = {
@@ -70,6 +72,7 @@ export class LedgerService {
         description: p.description ?? null,
         created_by_type: p.actorType,
         created_by_id: p.actorId ?? null,
+        ...(p.at ? { created_at: p.at } : {}),
       })
       .executeTakeFirstOrThrow();
     const entryId = Number(entry.insertId);
@@ -82,7 +85,7 @@ export class LedgerService {
       }
       await trx
         .insertInto('journal_lines')
-        .values({ entry_id: entryId, account_id: l.accountId, direction: l.direction, amount: l.amount, balance_after: acc.balance })
+        .values({ entry_id: entryId, account_id: l.accountId, direction: l.direction, amount: l.amount, balance_after: acc.balance, ...(p.at ? { created_at: p.at } : {}) })
         .execute();
     }
     for (const acc of byId.values()) {

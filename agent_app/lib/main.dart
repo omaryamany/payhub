@@ -1,13 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:screen_protector/screen_protector.dart';
 
+import 'core/catalog_store.dart';
 import 'core/session.dart';
 import 'screens/auth_screens.dart';
 import 'screens/home_screen.dart';
-import 'screens/widgets.dart';
+import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -58,21 +60,27 @@ class _PayHubAgentAppState extends State<PayHubAgentApp> with WidgetsBindingObse
       locale: const Locale('ar', 'EG'),
       supportedLocales: const [Locale('ar', 'EG')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: brand, primary: brand),
-        useMaterial3: true,
-        inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
-      ),
+      theme: buildTheme(),
+      // نسخة المتصفح (للتجربة): نعرض التطبيق بعرض موبايل في نص الشاشة
+      builder: kIsWeb
+          ? (context, child) => ColoredBox(
+                color: const Color(0xFFDDE3EC),
+                child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440), child: ClipRect(child: child))),
+              )
+          : null,
       home: ListenableBuilder(
         listenable: Session.instance,
         builder: (context, _) {
           final stage = Session.instance.stage;
           // أي تغيير في حالة الدخول يقفل كل الشاشات المفتوحة فوق الشاشة الرئيسية
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (stage != SessionStage.home) _nav.currentState?.popUntil((r) => r.isFirst);
+            if (stage != SessionStage.home) {
+              _nav.currentState?.popUntil((r) => r.isFirst);
+              CatalogStore.instance.clear();
+            }
           });
           return switch (stage) {
-            SessionStage.loading => const Scaffold(body: Center(child: CircularProgressIndicator())),
+            SessionStage.loading => const SplashScreen(),
             SessionStage.loggedOut => const LoginScreen(),
             SessionStage.otp => const OtpScreen(),
             SessionStage.setup => const SetupScreen(),

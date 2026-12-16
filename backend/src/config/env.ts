@@ -44,6 +44,7 @@ const schema = z.object({
 
   // مسار ملفات لوحة الإدارة المبنية (admin/dist) — لو متحدد السيرفر بيخدمها من نفس الدومين
   ADMIN_STATIC_DIR: z.string().optional(),
+  AGENT_WEB_DIR: z.string().optional(),
   // نسخة تجريبية (Staging): بيسمح بـ SMS في اللوج بدل مزود حقيقي. ممنوع مع فلوس حقيقية.
   DEMO_MODE: z.enum(['true', 'false']).default('false'),
   // تثبيت القاعدة تلقائيًا عند أول تشغيل (للاستضافات اللي مفيهاش terminal سهل)

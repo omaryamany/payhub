@@ -27,7 +27,7 @@ export interface PayInput {
 
 const FINAL: TxStatus[] = ['SUCCESS', 'FAILED', 'REVERSED'];
 /** العمليات اللي بتتحسب في الحد اليومي */
-const COUNTED: TxStatus[] = ['HELD', 'SENT', 'SUCCESS', 'UNKNOWN', 'MANUAL_REVIEW'];
+export const COUNTED: TxStatus[] = ['HELD', 'SENT', 'SUCCESS', 'UNKNOWN', 'MANUAL_REVIEW'];
 
 export function commissionOf(amount: number, bp: number, fixed: number): number {
   return Math.floor((amount * bp) / 10_000) + fixed;
