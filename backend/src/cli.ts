@@ -3,12 +3,25 @@
  *   npm run cli -- create-admin <email> "<الاسم>" [roleCode=SUPER_ADMIN]
  *   npm run cli -- gen-keys        (يولد مفاتيح جديدة لملف .env)
  *   npm run cli -- verify-audit    (يتأكد إن سجل التدقيق ما اتلعبش فيه)
+ *   npm run cli -- db-setup        (ينشئ الجداول والبيانات الأساسية على قاعدة فاضية)
  */
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
+  // لو اتشغل بـ node مباشرة (من غير --env-file) نقرا backend/.env لو موجود
+  if (!process.env.DB_USER) {
+    try { process.loadEnvFile(join(__dirname, '..', '.env')); } catch { /* الإعدادات من متغيرات البيئة */ }
+  }
+
+  if (cmd === 'db-setup') {
+    const { dbSetup } = await import('./db-setup');
+    await dbSetup(args[0] ?? join(__dirname, '..', '..', 'database'));
+    console.log('Database ready. Next: create-admin <email> "<name>"');
+    return;
+  }
 
   if (cmd === 'gen-keys') {
     const k = () => randomBytes(32).toString('base64');
@@ -38,7 +51,7 @@ async function main() {
       const { AuditService } = await import('./common/audit/audit.service');
       console.log(await new AuditService(database).verifyChain());
     } else {
-      throw new Error('commands: create-admin | gen-keys | verify-audit');
+      throw new Error('commands: db-setup | create-admin | gen-keys | verify-audit');
     }
   } finally {
     await database.db.destroy();

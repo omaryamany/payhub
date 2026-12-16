@@ -10,7 +10,8 @@ const base64Key32 = z
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().default(3000),
+  // رقم بورت أو مسار socket (بعض الاستضافات بتدّي مسار)
+  PORT: z.string().default('3000'),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
   DB_HOST: z.string().default('127.0.0.1'),
@@ -41,6 +42,11 @@ const schema = z.object({
   SIGNATURE_MAX_SKEW_SEC: z.coerce.number().int().default(300),
   SMS_DRIVER: z.enum(['console', 'http']).default('console'),
 
+  // مسار ملفات لوحة الإدارة المبنية (admin/dist) — لو متحدد السيرفر بيخدمها من نفس الدومين
+  ADMIN_STATIC_DIR: z.string().optional(),
+  // نسخة تجريبية (Staging): بيسمح بـ SMS في اللوج بدل مزود حقيقي. ممنوع مع فلوس حقيقية.
+  DEMO_MODE: z.enum(['true', 'false']).default('false'),
+
   // نتيجة "مش موجودة" من المزود بتتحسب فشل نهائي بس بعد المدة دي من إرسال العملية
   NOT_FOUND_FAIL_AFTER_SEC: z.coerce.number().int().default(180),
   STATUS_CHECK_MAX: z.coerce.number().int().default(12),
@@ -60,12 +66,15 @@ export function env(): Env {
   }
   const e = parsed.data;
   if (e.NODE_ENV === 'production') {
-    if (e.DB_SSL !== 'true') throw new Error('DB_SSL must be true in production');
-    if (e.SMS_DRIVER === 'console') throw new Error('SMS_DRIVER=console is not allowed in production');
+    // TLS إجباري لأي قاعدة بيانات على الشبكة؛ نفس الجهاز (localhost) الاتصال ما بيخرجش منه
+    if (e.DB_SSL !== 'true' && !isLocalHost(e.DB_HOST)) throw new Error('DB_SSL must be true in production (unless DB_HOST is localhost)');
+    if (e.SMS_DRIVER === 'console' && e.DEMO_MODE !== 'true') throw new Error('SMS_DRIVER=console is not allowed in production');
     if (!e.ADMIN_ORIGIN.startsWith('https://')) throw new Error('ADMIN_ORIGIN must be https in production');
   }
   cached = e;
   return e;
 }
 
+export const isLocalHost = (h: string) => ['localhost', '127.0.0.1', '::1'].includes(h);
+export const isDemo = () => env().DEMO_MODE === 'true';
 export const isProd = () => env().NODE_ENV === 'production';

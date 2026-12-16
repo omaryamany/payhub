@@ -1,0 +1,13 @@
+{
+  "name": "payhub",
+  "private": true,
+  "description": "PayHub — API + لوحة الإدارة كتطبيق Node واحد (للاستضافة على Hostinger أو أي سيرفر Node)",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "build": "npm ci --prefix backend --include=dev && npm ci --prefix admin --include=dev && VITE_DEMO=${VITE_DEMO:-true} npm run build --prefix admin && npm run build --prefix backend",
+    "start": "node server.js",
+    "db:setup": "node backend/dist/cli.js db-setup",
+    "create-admin": "node backend/dist/cli.js create-admin",
+    "gen-keys": "node backend/dist/cli.js gen-keys"
+  }
+}

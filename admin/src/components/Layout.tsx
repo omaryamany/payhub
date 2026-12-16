@@ -11,6 +11,7 @@ const NAV: { to: string; label: string; perm: string; icon: string }[] = [
   { to: '/ledger', label: 'الحسابات', perm: 'ledger.view', icon: '∑' },
   { to: '/audit', label: 'سجل التدقيق', perm: 'audit.view', icon: '⚑' },
   { to: '/admins', label: 'المستخدمين', perm: 'admins.manage', icon: '⚙' },
+  ...(import.meta.env.VITE_DEMO === 'true' ? [{ to: '/demo-sms', label: 'رسائل SMS التجريبية', perm: 'agents.kyc', icon: '✉' }] : []),
 ];
 
 export function Layout() {

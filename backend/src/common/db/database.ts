@@ -2,7 +2,7 @@ import { Global, Injectable, Module, OnModuleDestroy } from '@nestjs/common';
 import { Kysely, MysqlDialect, Transaction } from 'kysely';
 import { readFileSync } from 'node:fs';
 import { createPool } from 'mysql2';
-import { env } from '../../config/env';
+import { env, isLocalHost } from '../../config/env';
 import type { DB } from './types';
 
 export type Db = Kysely<DB>;
@@ -35,8 +35,8 @@ export class Database implements OnModuleDestroy {
           ssl: e.DB_SSL === 'true'
             ? { rejectUnauthorized: true, ...(e.DB_SSL_CA ? { ca: readFileSync(e.DB_SSL_CA, 'utf8') } : {}) }
             : undefined,
-          // للتطوير المحلي فقط بدون TLS (env.ts بيمنع DB_SSL=false في الإنتاج)
-          allowPublicKeyRetrieval: e.DB_SSL !== 'true' && e.NODE_ENV !== 'production',
+          // بدون TLS: للتطوير، أو لقاعدة على نفس الجهاز (env.ts بيمنع غير كده في الإنتاج)
+          allowPublicKeyRetrieval: e.DB_SSL !== 'true' && (e.NODE_ENV !== 'production' || isLocalHost(e.DB_HOST)),
           // نفس الإعدادات لكل اتصال: UTC وعزل REPEATABLE READ (الافتراضي في InnoDB)
           // multipleStatements مقفولة (الافتراضي) — حماية إضافية ضد SQL injection
         }),

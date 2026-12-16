@@ -13,6 +13,7 @@
 
 - **المعمارية والقيود المحاسبية:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **الحماية والخصوصية:** [`docs/SECURITY.md`](docs/SECURITY.md)
+- **نسخة تجريبية على Hostinger:** [`docs/DEPLOY_HOSTINGER.md`](docs/DEPLOY_HOSTINGER.md)
 
 ---
 

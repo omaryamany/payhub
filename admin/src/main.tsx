@@ -12,6 +12,7 @@ import { ChangePasswordPage, LoginPage } from './pages/Login';
 import { ProvidersPage, TopupsPage, TransactionDetailPage, TransactionsPage } from './pages/Operations';
 import { AdminsPage, AuditPage, LedgerPage, ServicesPage } from './pages/Settings';
 import './styles.css';
+import { DemoSmsPage } from './pages/DemoSms';
 
 function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
   const { can } = useAuth();
@@ -38,6 +39,7 @@ function App() {
         <Route path="ledger" element={<Guard perm="ledger.view"><LedgerPage /></Guard>} />
         <Route path="audit" element={<Guard perm="audit.view"><AuditPage /></Guard>} />
         <Route path="admins" element={<Guard perm="admins.manage"><AdminsPage /></Guard>} />
+        <Route path="demo-sms" element={<Guard perm="agents.kyc"><DemoSmsPage /></Guard>} />
         <Route path="*" element={<Navigate to="/" />} />
       </Route>
     </Routes>
