@@ -1,0 +1,173 @@
+import { Injectable } from '@nestjs/common';
+import { AuditService } from '../../common/audit/audit.service';
+import { CryptoService } from '../../common/crypto/crypto.service';
+import { Database, isDuplicateKey } from '../../common/db/database';
+import { Errors } from '../../common/errors/errors';
+import type { RequestMeta } from '../../common/http/request-meta';
+import { LedgerService, providerFloatCode, SYS } from '../ledger/ledger.service';
+import { MockAdapter } from './adapters/mock.adapter';
+import type { ProviderAdapter, ProviderContext } from './adapters/provider-adapter';
+
+export interface RouteCandidate {
+  providerId: number;
+  providerCode: string;
+  adapter: ProviderAdapter;
+  ctx: ProviderContext;
+  providerServiceCode: string;
+  commissionBp: number;
+  commissionFixed: number;
+}
+
+@Injectable()
+export class ProvidersService {
+  // سجل الـ adapters المتاحة. لإضافة مزود: سجّل الـ adapter هنا + سطر في جدول providers
+  private readonly adapters = new Map<string, ProviderAdapter>([['mock', new MockAdapter()]]);
+
+  constructor(
+    private readonly database: Database,
+    private readonly crypto: CryptoService,
+    private readonly ledger: LedgerService,
+    private readonly audit: AuditService,
+  ) {}
+
+  adapterFor(name: string): ProviderAdapter {
+    const a = this.adapters.get(name);
+    if (!a) throw new Error(`No adapter registered: ${name}`);
+    return a;
+  }
+
+  contextFor(p: { config_enc: Buffer | null; timeout_ms: number }): ProviderContext {
+    const config = p.config_enc ? JSON.parse(this.crypto.decrypt(p.config_enc, 'providers.config')) : {};
+    return { config, timeoutMs: p.timeout_ms };
+  }
+
+  async getProviderRuntime(providerId: number) {
+    const p = await this.database.db.selectFrom('providers').selectAll().where('id', '=', providerId).executeTakeFirstOrThrow();
+    return { provider: p, adapter: this.adapterFor(p.adapter), ctx: this.contextFor(p) };
+  }
+
+  /**
+   * التوجيه: المزودين اللي بيقدموا الخدمة، مرتبين بالأولوية،
+   * بشرط المزود شغال ورصيده المقدم يكفي تكلفة العملية.
+   */
+  async route(serviceId: number, amount: number): Promise<RouteCandidate[]> {
+    const rows = await this.database.db
+      .selectFrom('provider_services as ps')
+      .innerJoin('providers as p', 'p.id', 'ps.provider_id')
+      .innerJoin('ledger_accounts as la', (j) =>
+        j.onRef('la.owner_id', '=', 'p.id').on('la.owner_type', '=', 'PROVIDER'))
+      .select([
+        'p.id', 'p.code', 'p.adapter', 'p.config_enc', 'p.timeout_ms', 'la.balance',
+        'ps.provider_service_code', 'ps.commission_bp', 'ps.commission_fixed',
+      ])
+      .where('ps.service_id', '=', serviceId)
+      .where('ps.status', '=', 'ACTIVE')
+      .where('p.status', '=', 'ACTIVE')
+      .orderBy('ps.priority')
+      .execute();
+    return rows
+      .filter((r) => Number(r.balance) >= amount)
+      .map((r) => ({
+        providerId: r.id,
+        providerCode: r.code,
+        adapter: this.adapterFor(r.adapter),
+        ctx: this.contextFor(r),
+        providerServiceCode: r.provider_service_code,
+        commissionBp: r.commission_bp,
+        commissionFixed: Number(r.commission_fixed),
+      }));
+  }
+
+  // ------------------------------------------------------------------ admin
+  async list() {
+    const rows = await this.database.db
+      .selectFrom('providers as p')
+      .leftJoin('ledger_accounts as la', (j) => j.onRef('la.owner_id', '=', 'p.id').on('la.owner_type', '=', 'PROVIDER'))
+      .select(['p.id', 'p.code', 'p.name', 'p.adapter', 'p.status', 'p.timeout_ms', 'p.low_float_alert', 'la.balance'])
+      .orderBy('p.id')
+      .execute();
+    return rows.map((r) => ({
+      ...r,
+      floatBalance: Number(r.balance ?? 0),
+      lowFloat: Number(r.balance ?? 0) < Number(r.low_float_alert),
+    }));
+  }
+
+  async setStatus(adminId: number, id: number, status: 'ACTIVE' | 'DISABLED', meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const r = await trx.updateTable('providers').set({ status }).where('id', '=', id).executeTakeFirst();
+      if (Number(r.numUpdatedRows) === 0) throw Errors.notFound('PROVIDER');
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.status', targetType: 'provider', targetId: id, meta, data: { status } }, trx);
+    });
+  }
+
+  /** بيانات دخول المزود بتتخزن مشفرة، وما بترجعش للواجهة أبدًا */
+  async setCredentials(adminId: number, id: number, config: Record<string, string>, meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const enc = this.crypto.encrypt(JSON.stringify(config), 'providers.config');
+      const r = await trx.updateTable('providers').set({ config_enc: enc }).where('id', '=', id).executeTakeFirst();
+      if (Number(r.numUpdatedRows) === 0) throw Errors.notFound('PROVIDER');
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.credentials_updated', targetType: 'provider', targetId: id, meta, data: { keys: Object.keys(config) } }, trx);
+    });
+  }
+
+  listFundings(status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
+    let q = this.database.db
+      .selectFrom('provider_fundings as f')
+      .innerJoin('providers as p', 'p.id', 'f.provider_id')
+      .innerJoin('admin_users as r', 'r.id', 'f.requested_by')
+      .leftJoin('admin_users as d', 'd.id', 'f.decided_by')
+      .select([
+        'f.id', 'f.provider_id', 'p.name as provider_name', 'f.amount', 'f.external_ref', 'f.notes', 'f.status',
+        'r.full_name as requested_by_name', 'd.full_name as decided_by_name', 'f.decided_at', 'f.created_at',
+      ])
+      .orderBy('f.id', 'desc')
+      .limit(200);
+    if (status) q = q.where('f.status', '=', status);
+    return q.execute();
+  }
+
+  async requestFunding(adminId: number, providerId: number, body: { amount: number; externalRef: string; notes?: string }, meta: RequestMeta) {
+    try {
+      return await this.database.tx(async (trx) => {
+        const r = await trx
+          .insertInto('provider_fundings')
+          .values({ provider_id: providerId, amount: body.amount, external_ref: body.externalRef, notes: body.notes ?? null, requested_by: adminId, status: 'PENDING' })
+          .executeTakeFirstOrThrow();
+        const id = Number(r.insertId);
+        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider_funding.request', targetType: 'provider_funding', targetId: id, meta, data: { providerId, amount: body.amount } }, trx);
+        return { id };
+      });
+    } catch (e) {
+      if (isDuplicateKey(e)) throw Errors.conflict('DUPLICATE_REFERENCE', 'رقم المرجع ده متسجل قبل كده');
+      throw e;
+    }
+  }
+
+  /** Maker-Checker: اللي طلب التمويل ما ينفعش يوافق عليه */
+  async decideFunding(adminId: number, id: number, approve: boolean, meta: RequestMeta) {
+    return this.database.tx(async (trx) => {
+      const f = await trx.selectFrom('provider_fundings').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!f) throw Errors.notFound('FUNDING');
+      if (f.status !== 'PENDING') throw Errors.conflict('ALREADY_DECIDED', 'الطلب اتاخد فيه قرار قبل كده');
+      if (f.requested_by === adminId) throw Errors.makerChecker();
+
+      await trx.updateTable('provider_fundings')
+        .set({ status: approve ? 'APPROVED' : 'REJECTED', decided_by: adminId, decided_at: new Date() })
+        .where('id', '=', id).execute();
+
+      if (approve) {
+        await this.ledger.post(trx, {
+          type: 'PROVIDER_FUNDING', referenceType: 'provider_funding', referenceId: id,
+          description: `تمويل رصيد مزود - ${f.external_ref}`, actorType: 'ADMIN', actorId: adminId,
+          lines: [
+            { accountId: await this.ledger.accountId(trx, providerFloatCode(f.provider_id)), direction: 'D', amount: Number(f.amount) },
+            { accountId: await this.ledger.accountId(trx, SYS.BANK), direction: 'C', amount: Number(f.amount) },
+          ],
+        });
+      }
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: approve ? 'provider_funding.approve' : 'provider_funding.reject', targetType: 'provider_funding', targetId: id, meta, data: { amount: Number(f.amount) } }, trx);
+      return { id, status: approve ? 'APPROVED' : 'REJECTED' };
+    });
+  }
+}

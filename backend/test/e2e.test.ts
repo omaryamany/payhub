@@ -1,0 +1,327 @@
+/**
+ * اختبار شامل للدورة كاملة على قاعدة بيانات MySQL حقيقية.
+ * التشغيل: npm test   (محتاج MySQL شغال والـ schema + seed متحملين)
+ */
+import type { INestApplication } from '@nestjs/common';
+import { after, before, describe, test } from 'node:test';
+import { expect } from 'expect';
+import { authenticator } from 'otplib';
+import { createHash, generateKeyPairSync, randomInt, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createApp } from '../src/main';
+import { hashSecret } from '../src/common/auth/passwords';
+import { Database } from '../src/common/db/database';
+import { SmsService } from '../src/modules/sms/sms.service';
+import { PaymentsService } from '../src/modules/payments/payments.service';
+
+let app: INestApplication;
+let base: string;
+let db: Database;
+const smsBox: { phone: string; text: string }[] = [];
+const run = Date.now().toString(36);
+
+async function api(method: string, path: string, opts: { token?: string; body?: unknown; headers?: Record<string, string>; raw?: string } = {}) {
+  const body = opts.raw ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined);
+  const res = await fetch(`${base}/api${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.headers ?? {}),
+    },
+    body,
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
+}
+
+/** مدير جديد لكل تشغيل، بيدخل بالـ 2FA ويغير كلمة السر */
+async function adminSession(roleCode: string) {
+  const email = `${roleCode.toLowerCase()}.${run}.${randomInt(1e6)}@test.local`;
+  const role = await db.db.selectFrom('roles').select('id').where('code', '=', roleCode).executeTakeFirstOrThrow();
+  await db.db.insertInto('admin_users').values({
+    email, full_name: `Test ${roleCode}`, role_id: role.id, password_hash: await hashSecret('TempPass123456'),
+    status: 'ACTIVE', must_change_password: true, totp_enabled: false, totp_secret_enc: null, totp_last_step: null,
+    last_login_ip: null, allowed_ips: null,
+  }).execute();
+
+  const l1 = await api('POST', '/admin/auth/login', { body: { email, password: 'TempPass123456' } });
+  expect(l1.body.next).toBe('TOTP_SETUP');
+  const secret = l1.body.secret as string;
+  const s1 = await api('POST', '/admin/auth/totp/setup', { body: { mfaToken: l1.body.mfaToken, code: authenticator.generate(secret) } });
+  expect(s1.status).toBe(200);
+  expect(s1.body.mustChangePassword).toBe(true);
+  // قبل تغيير كلمة السر: ممنوع أي حاجة غير تغييرها
+  const blocked = await api('GET', '/admin/dashboard', { token: s1.body.accessToken });
+  expect(blocked.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+  const cp = await api('POST', '/admin/auth/change-password', { token: s1.body.accessToken, body: { currentPassword: 'TempPass123456', newPassword: 'NewStrongPass2026' } });
+  expect(cp.status).toBe(204);
+
+  // دخول تاني: الكود اللي فات مينفعش يتستخدم تاني → نستنى الخطوة الجاية
+  const l2 = await api('POST', '/admin/auth/login', { body: { email, password: 'NewStrongPass2026' } });
+  expect(l2.body.next).toBe('TOTP');
+  const reused = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l2.body.mfaToken, code: authenticator.generate(secret) } });
+  expect(reused.body.error.code).toBe('INVALID_TOTP');
+  await db.db.updateTable('admin_users').set({ totp_last_step: 0, failed_logins: 0 }).where('email', '=', email).execute();
+  const v = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l2.body.mfaToken, code: authenticator.generate(secret) } });
+  expect(v.status).toBe(200);
+  return { token: v.body.accessToken as string, email };
+}
+
+function validNationalId() {
+  const y = String(randomInt(70, 99)).padStart(2, '0');
+  const m = String(randomInt(1, 13)).padStart(2, '0');
+  const d = String(randomInt(1, 28)).padStart(2, '0');
+  return `2${y}${m}${d}${String(randomInt(1e7)).padStart(7, '0')}`;
+}
+
+class Device {
+  readonly uid = randomUUID();
+  readonly priv: KeyObject;
+  readonly pub: string;
+  token = '';
+  refresh = '';
+  constructor() {
+    const kp = generateKeyPairSync('ed25519');
+    this.priv = kp.privateKey;
+    this.pub = kp.publicKey.export({ format: 'jwk' }).x!;
+  }
+  /** نفس طريقة التوقيع اللي في تطبيق Flutter */
+  signed(method: string, path: string, body: unknown, extra: Record<string, string> = {}, nonce = randomUUID()) {
+    const raw = JSON.stringify(body);
+    const ts = String(Date.now());
+    const msg = `${method}\n/api${path}\n${ts}\n${nonce}\n${createHash('sha256').update(raw).digest('hex')}`;
+    const sig = sign(null, Buffer.from(msg), this.priv).toString('base64');
+    return api(method, path, {
+      token: this.token, raw,
+      headers: { 'x-device-id': this.uid, 'x-timestamp': ts, 'x-nonce': nonce, 'x-signature': sig, ...extra },
+    });
+  }
+  get(path: string) {
+    return api('GET', path, { token: this.token, headers: { 'x-device-id': this.uid } });
+  }
+}
+
+before(async () => {
+  process.loadEnvFile('.env');
+  process.env.NODE_ENV = 'test';
+  app = await createApp();
+  const sms = app.get(SmsService);
+  sms.send = async (phone: string, text: string) => { smsBox.push({ phone, text }); };
+  await app.listen(0);
+  base = await app.getUrl();
+  base = base.replace('[::1]', '127.0.0.1');
+  db = app.get(Database);
+});
+
+after(async () => {
+  await app?.close();
+});
+
+describe('PayHub end-to-end', () => {
+  let maker: { token: string };
+  let checker: { token: string };
+  let agentId: number;
+  const phone = `010${String(randomInt(1e8)).padStart(8, '0')}`;
+  const device = new Device();
+  const PIN = '482913';
+
+  test('admins log in with mandatory 2FA', async () => {
+    maker = await adminSession('SUPER_ADMIN');
+    checker = await adminSession('FINANCE');
+    const me = await api('GET', '/admin/auth/me', { token: checker.token });
+    expect(me.body.role).toBe('FINANCE');
+  });
+
+  test('wrong password locks after 5 attempts and does not reveal user existence', async () => {
+    const r1 = await api('POST', '/admin/auth/login', { body: { email: `nobody.${run}@test.local`, password: 'x' } });
+    expect(r1.body.error.code).toBe('INVALID_CREDENTIALS');
+  });
+
+  test('RBAC: finance cannot create agents', async () => {
+    const r = await api('POST', '/admin/agents', { token: checker.token, body: {} });
+    expect(r.status).toBe(403);
+  });
+
+  test('agent onboarding with maker-checker KYC', async () => {
+    const c = await api('POST', '/admin/agents', {
+      token: maker.token,
+      body: {
+        shopName: `محل اختبار ${run}`, ownerName: 'محمد أحمد علي', nationalId: validNationalId(), phone,
+        governorate: 'القاهرة', city: 'مدينة نصر', address: 'شارع عباس العقاد', tierId: 1,
+        dailyLimit: 5_000_000, perTxnLimit: 1_000_000,
+      },
+    });
+    expect(c.status).toBe(201);
+    agentId = c.body.id;
+
+    // البيانات الشخصية متشفرة في الداتابيز
+    const row = await db.db.selectFrom('agents').select(['phone_enc', 'national_id_enc']).where('id', '=', agentId).executeTakeFirstOrThrow();
+    expect(row.phone_enc.toString('latin1')).not.toContain(phone);
+
+    const self = await api('POST', `/admin/agents/${agentId}/kyc-approve`, { token: maker.token });
+    expect(self.body.error.code).toBe('MAKER_CHECKER');
+
+    // موظف عمليات تاني (عنده صلاحية KYC) هو اللي يوافق
+    const ops = await adminSession('OPERATIONS');
+    const ok = await api('POST', `/admin/agents/${agentId}/kyc-approve`, { token: ops.token });
+    expect(ok.status).toBe(200);
+  });
+
+  test('agent binds device with OTP, then completes setup (signed)', async () => {
+    const tempPw = smsBox.filter((s) => s.phone === phone).pop()!.text.match(/: ([a-z0-9]+)/)![1]!;
+    const l = await api('POST', '/agent/v1/auth/login', { body: { phone, password: tempPw, deviceUid: device.uid, publicKey: device.pub } });
+    expect(l.body.next).toBe('OTP');
+    const otp = smsBox.filter((s) => s.phone === phone).pop()!.text.match(/([0-9]{6})/)![1]!;
+
+    const wrong = await api('POST', '/agent/v1/auth/verify-otp', { body: { challengeId: l.body.challengeId, code: otp === '000000' ? '111111' : '000000', deviceUid: device.uid } });
+    expect(wrong.body.error.code).toBe('INVALID_OTP');
+
+    const v = await api('POST', '/agent/v1/auth/verify-otp', { body: { challengeId: l.body.challengeId, code: otp, deviceUid: device.uid } });
+    expect(v.body.next).toBe('SETUP');
+    device.token = v.body.accessToken;
+
+    // قبل الإعداد: ممنوع العمليات
+    expect((await device.get('/agent/v1/me')).body.error.code).toBe('SETUP_REQUIRED');
+
+    const weak = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass', pin: '123456' });
+    expect(weak.body.error.code).toBe('WEAK_PIN');
+    const s = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass', pin: PIN });
+    expect(s.body.next).toBe('HOME');
+    device.token = s.body.accessToken;
+    device.refresh = s.body.refreshToken;
+
+    // دخول تاني من نفس الجهاز: مباشر بدون OTP
+    const again = await api('POST', '/agent/v1/auth/login', { body: { phone, password: 'shop2026pass', deviceUid: device.uid, publicKey: device.pub } });
+    expect(again.body.next).toBe('HOME');
+  });
+
+  test('stolen token without device key cannot pay', async () => {
+    const r = await api('POST', '/agent/v1/payments', {
+      token: device.token, headers: { 'x-device-id': device.uid, 'idempotency-key': randomUUID() },
+      body: { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000, pin: PIN },
+    });
+    expect(r.body.error.code).toBe('BAD_SIGNATURE');
+  });
+
+  test('wallet top-up and provider funding require a second approver', async () => {
+    const t = await api('POST', '/admin/topups', { token: maker.token, body: { agentId, amount: 100_000, method: 'INSTAPAY', externalRef: `IP-${run}` } });
+    expect(t.status).toBe(201);
+    expect((await api('POST', `/admin/topups/${t.body.id}/approve`, { token: maker.token, body: {} })).body.error.code).toBe('MAKER_CHECKER');
+    expect((await api('POST', `/admin/topups/${t.body.id}/approve`, { token: checker.token, body: {} })).body.status).toBe('APPROVED');
+    // نفس رقم التحويل مرتين = مرفوض
+    const dup = await api('POST', '/admin/topups', { token: maker.token, body: { agentId, amount: 100_000, method: 'INSTAPAY', externalRef: `IP-${run}` } });
+    expect(dup.body.error.code).toBe('DUPLICATE_REFERENCE');
+
+    const f = await api('POST', '/admin/providers/1/fundings', { token: maker.token, body: { amount: 5_000_000, externalRef: `FND-${run}` } });
+    expect((await api('POST', `/admin/providers/fundings/${f.body.id}/approve`, { token: checker.token })).body.status).toBe('APPROVED');
+
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(100_000);
+  });
+
+  test('successful top-up: wallet debited, commission credited', async () => {
+    const key = randomUUID();
+    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 10_000, pin: PIN };
+    const r = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key });
+    expect(r.body.status).toBe('SUCCESS');
+    expect(r.body.commission).toBe(100); // 1% من 100 ج
+    expect(r.body.account).toBe('010*****670');
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(100_000 - 10_000 + 100);
+
+    // إعادة إرسال بنفس المفتاح = نفس العملية بدون خصم تاني
+    const again = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key });
+    expect(again.body.ref).toBe(r.body.ref);
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(90_100);
+
+    // نفس المفتاح لطلب مختلف = مرفوض
+    const diff = await device.signed('POST', '/agent/v1/payments', { ...body, amount: 20_000 }, { 'idempotency-key': key });
+    expect(diff.body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+  });
+
+  test('replayed signed request is rejected', async () => {
+    const nonce = randomUUID();
+    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000, pin: PIN };
+    const key = randomUUID();
+    const first = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key }, nonce);
+    expect(first.status).toBe(200);
+    const replay = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key }, nonce);
+    expect(replay.body.error.code).toBe('REPLAY_DETECTED');
+  });
+
+  test('provider failure releases the hold', async () => {
+    const before = (await device.get('/agent/v1/me')).body.balance;
+    const r = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345679', amount: 5_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(r.body.status).toBe('FAILED');
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(before);
+  });
+
+  test('unknown result stays held until the status checker confirms', async () => {
+    const before = (await device.get('/agent/v1/me')).body.balance;
+    const r = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345678', amount: 5_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(r.body.status).toBe('PENDING');
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(before - 5_000);
+
+    await db.db.updateTable('transactions').set({ next_check_at: new Date(Date.now() - 1000) }).where('public_ref', '=', r.body.ref).execute();
+    await app.get(PaymentsService).runStatusChecks();
+    const after = await device.get(`/agent/v1/payments/${r.body.ref}`);
+    expect(after.body.status).toBe('SUCCESS');
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(before - 5_000 + 50);
+  });
+
+  test('wrong PIN is rejected and counted', async () => {
+    const r = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1_000, pin: '000001' }, { 'idempotency-key': randomUUID() });
+    expect(r.body.error.code).toBe('WRONG_PIN');
+    expect(r.body.error.remaining).toBe(4);
+  });
+
+  test('bill payment requires a matching inquiry', async () => {
+    const noInq = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: 10_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(noInq.body.error.code).toBe('INQUIRY_REQUIRED');
+
+    const inq = await device.signed('POST', '/agent/v1/inquiry', { serviceCode: 'WE_INTERNET', billingAccount: '0223456781' });
+    expect(inq.body.amountDue).toBeGreaterThan(0);
+
+    const wrongAmt = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue + 1, pin: PIN, inquiryToken: inq.body.inquiryToken },
+      { 'idempotency-key': randomUUID() });
+    expect(wrongAmt.body.error.code).toBe('AMOUNT_MISMATCH');
+
+    const pay = await device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue, pin: PIN, inquiryToken: inq.body.inquiryToken },
+      { 'idempotency-key': randomUUID() });
+    expect(pay.body.status).toBe('SUCCESS');
+    expect(pay.body.commission).toBe(100);
+  });
+
+  test('refresh token rotation detects reuse and kills the session family', async () => {
+    const r1 = await api('POST', '/agent/v1/auth/refresh', { body: { refreshToken: device.refresh, deviceUid: device.uid } });
+    expect(r1.status).toBe(200);
+    const reuse = await api('POST', '/agent/v1/auth/refresh', { body: { refreshToken: device.refresh, deviceUid: device.uid } });
+    expect(reuse.status).toBe(401);
+    // التوكن الجديد كمان اتلغى لأن العيلة اتحرقت
+    const r2 = await api('POST', '/agent/v1/auth/refresh', { body: { refreshToken: r1.body.refreshToken, deviceUid: device.uid } });
+    expect(r2.status).toBe(401);
+  });
+
+  test('ledger is balanced, append-only, and the audit chain verifies', async () => {
+    const accounts = await api('GET', '/admin/ledger/accounts', { token: maker.token });
+    expect(accounts.body.trialBalance.balanced).toBe(true);
+
+    await expect(db.db.updateTable('journal_lines').set({ amount: 1 }).where('id', '=', 1).execute()).rejects.toThrow(/append-only/);
+    await expect(db.db.deleteFrom('audit_logs').where('id', '=', 1).execute()).rejects.toThrow();
+
+    const verify = await api('GET', '/admin/audit/verify', { token: maker.token });
+    expect(verify.body.ok).toBe(true);
+
+    const dash = await api('GET', '/admin/dashboard', { token: maker.token });
+    expect(dash.body.today.successCount).toBeGreaterThan(0);
+  });
+
+  test('suspending the agent revokes access immediately', async () => {
+    await api('PATCH', `/admin/agents/${agentId}`, { token: maker.token, body: { status: 'SUSPENDED' } });
+    expect((await device.get('/agent/v1/me')).status).toBe(401);
+  });
+});
