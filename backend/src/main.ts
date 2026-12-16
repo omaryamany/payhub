@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
+import { firstRunSetup } from './bootstrap';
+import { Database } from './common/db/database';
 import { env } from './config/env';
 
 export async function createApp() {
@@ -18,6 +20,7 @@ export async function createApp() {
     bodyParser: true,
   });
   app.useLogger(app.get(Logger));
+  await firstRunSetup(app.get(Database));
   app.setGlobalPrefix('api');
   app.set('trust proxy', e.TRUST_PROXY); // عدد الـ proxies قدام السيرفر (عشان IP الحقيقي)
   app.disable('x-powered-by');

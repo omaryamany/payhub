@@ -50,6 +50,17 @@ export function splitSql(text: string): string[] {
   return out;
 }
 
+/** للتشغيل التلقائي عند الإقلاع: يثبّت القاعدة لو فاضية، ولو متثبتة ما يعملش حاجة */
+export async function ensureDbSetup(sqlDir: string): Promise<boolean> {
+  try {
+    await dbSetup(sqlDir);
+    return true;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Database already set up')) return false;
+    throw err;
+  }
+}
+
 export async function dbSetup(sqlDir: string) {
   const e = env();
   const conn = await createConnection({

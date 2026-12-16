@@ -46,6 +46,11 @@ const schema = z.object({
   ADMIN_STATIC_DIR: z.string().optional(),
   // نسخة تجريبية (Staging): بيسمح بـ SMS في اللوج بدل مزود حقيقي. ممنوع مع فلوس حقيقية.
   DEMO_MODE: z.enum(['true', 'false']).default('false'),
+  // تثبيت القاعدة تلقائيًا عند أول تشغيل (للاستضافات اللي مفيهاش terminal سهل)
+  DB_AUTO_SETUP: z.enum(['true', 'false']).default('false'),
+  // أول مدير: بيتعمل بس لو مفيش ولا مدير في القاعدة. لازم يغيّر كلمة السر ويفعّل 2FA أول دخول.
+  BOOTSTRAP_ADMIN_EMAIL: z.string().email().optional(),
+  BOOTSTRAP_ADMIN_PASSWORD: z.string().min(16).optional(),
 
   // نتيجة "مش موجودة" من المزود بتتحسب فشل نهائي بس بعد المدة دي من إرسال العملية
   NOT_FOUND_FAIL_AFTER_SEC: z.coerce.number().int().default(180),
