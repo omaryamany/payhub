@@ -6,7 +6,7 @@
  * - لو السيرفر MariaDB قديم ومفيهوش utf8mb4_0900_ai_ci بيستخدم utf8mb4_unicode_ci
  * - بيرفض يشتغل لو القاعدة متثبتة قبل كده (مش هيمسح أي بيانات)
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createConnection } from 'mysql2/promise';
 import { env, isLocalHost } from './config/env';
@@ -61,13 +61,55 @@ export async function ensureDbSetup(sqlDir: string): Promise<boolean> {
   }
 }
 
-export async function dbSetup(sqlDir: string) {
+async function connect() {
   const e = env();
   const conn = await createConnection({
     host: e.DB_HOST, port: e.DB_PORT, user: e.DB_USER, password: e.DB_PASSWORD, database: e.DB_NAME, charset: 'utf8mb4',
     ssl: e.DB_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
     allowPublicKeyRetrieval: e.DB_SSL !== 'true' && (e.NODE_ENV !== 'production' || isLocalHost(e.DB_HOST)),
   });
+  await conn.query("SET time_zone = '+00:00'");
+  return conn;
+}
+
+/**
+ * Migrations: ملفات database/migrations/NNN_name.sql بتتنفذ مرة واحدة بالترتيب،
+ * وبتتسجل في schema_migrations. التثبيت الجديد = schema.sql + seed.sql + كل الـ migrations.
+ * اكتب كل migration بحيث تنفع تتعاد لو وقفت في النص (IF NOT EXISTS / INSERT IGNORE).
+ */
+export async function runMigrations(sqlDir: string): Promise<string[]> {
+  const dir = join(sqlDir, 'migrations');
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^\d{3}_[a-z0-9_]+\.sql$/.test(f)).sort() : [];
+  const conn = await connect();
+  const applied: string[] = [];
+  try {
+    await conn.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version VARCHAR(100) PRIMARY KEY, applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)) ENGINE=InnoDB`);
+    const [rows] = await conn.query('SELECT version FROM schema_migrations');
+    const done = new Set((rows as { version: string }[]).map((r) => r.version));
+    const [col] = await conn.query("SHOW COLLATION LIKE 'utf8mb4_0900_ai_ci'");
+    const collation = (col as unknown[]).length ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_unicode_ci';
+    for (const f of files) {
+      if (done.has(f)) continue;
+      const stmts = splitSql(readFileSync(join(dir, f), 'utf8')).map((s) => s.replaceAll('utf8mb4_0900_ai_ci', collation));
+      for (const [n, stmt] of stmts.entries()) {
+        try {
+          await conn.query(stmt);
+        } catch (err) {
+          throw new Error(`migration ${f} statement #${n + 1} failed: ${err instanceof Error ? err.message : err}`);
+        }
+      }
+      await conn.query('INSERT INTO schema_migrations (version) VALUES (?)', [f]);
+      applied.push(f);
+    }
+  } finally {
+    await conn.end();
+  }
+  return applied;
+}
+
+export async function dbSetup(sqlDir: string) {
+  const conn = await connect();
   try {
     const [existing] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'roles'");
     if ((existing as { n: number }[])[0]!.n > 0) throw new Error('Database already set up (table roles exists). Nothing changed.');

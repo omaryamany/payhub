@@ -11,6 +11,8 @@ mysql_exec() { docker exec -i "$CONTAINER" mysql --default-character-set=utf8mb4
 mysql_exec -e "DROP DATABASE IF EXISTS payhub;"
 mysql_exec < "$DIR/schema.sql"
 mysql_exec < "$DIR/seed.sql"
+# migrations (بصلاحيات root لأن مستخدم التطبيق ما عندوش ALTER)
+(cd "$DIR/../backend" && DB_USER=root DB_PASSWORD="$ROOT_PW" npm run -s cli -- db-migrate)
 mysql_exec -e "CREATE USER IF NOT EXISTS 'payhub_app'@'%' IDENTIFIED BY '$APP_PW';
   GRANT SELECT, INSERT, UPDATE ON payhub.* TO 'payhub_app'@'%';
   GRANT DELETE ON payhub.request_nonces TO 'payhub_app'@'%';

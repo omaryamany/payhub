@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { hashSecret } from './common/auth/passwords';
 import type { Database } from './common/db/database';
 import { env } from './config/env';
-import { ensureDbSetup } from './db-setup';
+import { ensureDbSetup, runMigrations } from './db-setup';
 
 /**
  * تجهيز أول تشغيل (اختياري، بمتغيرات بيئة):
@@ -14,7 +14,11 @@ import { ensureDbSetup } from './db-setup';
 export async function firstRunSetup(database: Database, sqlDir = join(__dirname, '..', '..', 'database')) {
   const e = env();
   const log = new Logger('Bootstrap');
-  if (e.DB_AUTO_SETUP === 'true' && (await ensureDbSetup(sqlDir))) log.warn('Database schema installed');
+  if (e.DB_AUTO_SETUP === 'true') {
+    if (await ensureDbSetup(sqlDir)) log.warn('Database schema installed');
+    const applied = await runMigrations(sqlDir);
+    if (applied.length) log.warn(`Migrations applied: ${applied.join(', ')}`);
+  }
 
   if (e.BOOTSTRAP_ADMIN_EMAIL && e.BOOTSTRAP_ADMIN_PASSWORD) {
     const any = await database.db.selectFrom('admin_users').select('id').limit(1).executeTakeFirst();

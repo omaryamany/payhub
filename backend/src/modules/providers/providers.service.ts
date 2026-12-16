@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { sql } from 'kysely';
 import { AuditService } from '../../common/audit/audit.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { Database, isDuplicateKey } from '../../common/db/database';
@@ -84,13 +85,52 @@ export class ProvidersService {
       .selectFrom('providers as p')
       .leftJoin('ledger_accounts as la', (j) => j.onRef('la.owner_id', '=', 'p.id').on('la.owner_type', '=', 'PROVIDER'))
       .select(['p.id', 'p.code', 'p.name', 'p.adapter', 'p.status', 'p.timeout_ms', 'p.low_float_alert', 'la.balance'])
+      .select(sql<number>`p.config_enc IS NOT NULL`.as('has_credentials'))
       .orderBy('p.id')
       .execute();
     return rows.map((r) => ({
       ...r,
+      has_credentials: Boolean(Number(r.has_credentials)),
+      low_float_alert: Number(r.low_float_alert),
       floatBalance: Number(r.balance ?? 0),
       lowFloat: Number(r.balance ?? 0) < Number(r.low_float_alert),
     }));
+  }
+
+  /** الـ adapters المسجلة في الكود — المزود الجديد لازم يستخدم واحد منهم */
+  adapterNames() { return [...this.adapters.keys()]; }
+
+  async create(adminId: number, input: { code: string; name: string; adapter: string; timeoutMs: number; lowFloatAlert: number }, meta: RequestMeta) {
+    if (!this.adapters.has(input.adapter)) throw Errors.badRequest('UNKNOWN_ADAPTER', 'نوع الربط ده مش متاح في النظام');
+    try {
+      return await this.database.tx(async (trx) => {
+        const r = await trx.insertInto('providers').values({
+          code: input.code, name: input.name, adapter: input.adapter, config_enc: null,
+          // المزود الجديد بيبدأ موقوف لحد ما بيانات الربط تتسجل ويتجرب
+          status: 'DISABLED', timeout_ms: input.timeoutMs, low_float_alert: input.lowFloatAlert,
+        }).executeTakeFirstOrThrow();
+        const id = Number(r.insertId);
+        await this.ledger.createProviderFloat(trx, id, input.name);
+        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.create', targetType: 'provider', targetId: id, meta, data: { code: input.code, adapter: input.adapter } }, trx);
+        return { id };
+      });
+    } catch (e) {
+      if (isDuplicateKey(e)) throw Errors.conflict('DUPLICATE_CODE', 'كود المزود مستخدم قبل كده');
+      throw e;
+    }
+  }
+
+  async updateSettings(adminId: number, id: number, p: { name?: string; timeoutMs?: number; lowFloatAlert?: number }, meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const exists = await trx.selectFrom('providers').select('id').where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!exists) throw Errors.notFound('PROVIDER');
+      await trx.updateTable('providers').set({
+        ...(p.name != null ? { name: p.name } : {}),
+        ...(p.timeoutMs != null ? { timeout_ms: p.timeoutMs } : {}),
+        ...(p.lowFloatAlert != null ? { low_float_alert: p.lowFloatAlert } : {}),
+      }).where('id', '=', id).execute();
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.update', targetType: 'provider', targetId: id, meta, data: { ...p } }, trx);
+    });
   }
 
   async setStatus(adminId: number, id: number, status: 'ACTIVE' | 'DISABLED', meta: RequestMeta) {

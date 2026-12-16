@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { get, patch, post, qs } from '../api/client';
+import { get, patch, post, put, qs } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, date, money, toPiasters, useAction, useLoad } from '../components/ui';
 import { TopupRequestModal } from './Agents';
@@ -227,7 +227,7 @@ function ResolveModal({ id, onClose, onDone }: { id: number; onClose: () => void
 }
 
 // ======================================================================= providers
-interface Provider { id: number; code: string; name: string; adapter: string; status: string; timeout_ms: number; floatBalance: number; lowFloat: boolean }
+interface Provider { id: number; code: string; name: string; adapter: string; status: string; timeout_ms: number; low_float_alert: number; has_credentials: boolean; floatBalance: number; lowFloat: boolean }
 interface Funding { id: number; provider_name: string; amount: number; external_ref: string; notes: string | null; status: string; requested_by_name: string; decided_by_name: string | null; created_at: string }
 
 export function ProvidersPage() {
@@ -235,24 +235,31 @@ export function ProvidersPage() {
   const providers = useLoad(() => get<Provider[]>('/admin/providers'), []);
   const fundings = useLoad(() => get<Funding[]>('/admin/providers/fundings'), []);
   const [funding, setFunding] = useState<Provider | null>(null);
+  const [editing, setEditing] = useState<{ p?: Provider } | null>(null);
+  const [creds, setCreds] = useState<Provider | null>(null);
   const act = useAction();
   const reloadAll = () => { void providers.reload(); void fundings.reload(); };
 
   return (
     <>
-      <PageHeader title="المزودين" subtitle="الرصيد المقدم عند كل مزود (Float)" />
+      <PageHeader title="المزودين" subtitle="الرصيد المقدم عند كل مزود (Float) وبيانات الربط"
+        actions={can('providers.manage') && <button className="btn primary" onClick={() => setEditing({})}>＋ مزود</button>} />
       <ErrorBox error={providers.error ?? act.error} />
       <Card>
         <table className="table">
-          <thead><tr><th>المزود</th><th>الكود</th><th>الرصيد المقدم</th><th>الحالة</th><th></th></tr></thead>
+          <thead><tr><th>المزود</th><th>الكود</th><th>الربط</th><th>الرصيد المقدم</th><th>الحالة</th><th></th></tr></thead>
           <tbody>
             {providers.data?.map((p) => (
               <tr key={p.id}>
                 <td>{p.name}</td><td className="mono">{p.code}</td>
-                <td className={p.lowFloat ? 'neg' : ''}>{money(p.floatBalance)}{p.lowFloat && ' ⚑ قليل'}</td>
+                <td className="small"><span className="mono">{p.adapter}</span> • مهلة {p.timeout_ms / 1000} ث<br />
+                  {p.has_credentials ? <span className="pos">✓ بيانات الربط متسجلة</span> : <span className="neg">⚑ بيانات الربط مش متسجلة</span>}</td>
+                <td className={p.lowFloat ? 'neg' : ''}>{money(p.floatBalance)}{p.lowFloat && ' ⚑ قليل'}<br /><small className="muted">تنبيه تحت {money(p.low_float_alert)}</small></td>
                 <td><Badge status={p.status} /></td>
                 <td className="row-actions">
                   {can('providers.fund_request') && <button className="btn sm" onClick={() => setFunding(p)}>تمويل</button>}
+                  {can('providers.manage') && <button className="btn sm ghost" onClick={() => setEditing({ p })}>إعدادات</button>}
+                  {can('providers.manage') && <button className="btn sm ghost" onClick={() => setCreds(p)}>🔑 بيانات الربط</button>}
                   {can('providers.manage') && (
                     <button className="btn sm ghost" disabled={act.busy} onClick={() => {
                       const next = p.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
@@ -290,6 +297,8 @@ export function ProvidersPage() {
         )}
       </Card>
       {funding && <FundingModal provider={funding} onClose={() => setFunding(null)} onDone={() => { setFunding(null); reloadAll(); }} />}
+      {editing && <ProviderModal p={editing.p} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reloadAll(); }} />}
+      {creds && <CredentialsModal p={creds} onClose={() => setCreds(null)} onDone={() => { setCreds(null); reloadAll(); }} />}
     </>
   );
 }
@@ -307,6 +316,75 @@ function FundingModal({ provider, onClose, onDone }: { provider: Provider; onClo
         <Field label="ملاحظات"><input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>تسجيل الطلب</button>
+      </form>
+    </Modal>
+  );
+}
+
+function ProviderModal({ p, onClose, onDone }: { p?: Provider; onClose: () => void; onDone: () => void }) {
+  const adapters = useLoad(() => get<{ items: string[] }>('/admin/provider-admin/adapters'), []);
+  const [code, setCode] = useState('');
+  const [name, setName] = useState(p?.name ?? '');
+  const [adapter, setAdapter] = useState(p?.adapter ?? '');
+  const [timeout, setTimeoutS] = useState(String((p?.timeout_ms ?? 15000) / 1000));
+  const [alert, setAlert] = useState(p ? String(p.low_float_alert / 100) : '10000');
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title={p ? `إعدادات ${p.name}` : 'مزود جديد'} onClose={onClose}>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        void run(async () => {
+          const body = { name: name.trim(), timeoutMs: Math.round(Number(timeout) * 1000), lowFloatAlert: toPiasters(alert || '0') };
+          if (p) await patch(`/admin/provider-admin/${p.id}`, body);
+          else await post('/admin/provider-admin', { ...body, code: code.trim().toUpperCase(), adapter });
+          onDone();
+        });
+      }}>
+        {!p && <Field label="الكود" hint="مثلاً FAWRY أو AMAN"><input dir="ltr" required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} /></Field>}
+        <Field label="الاسم"><input required value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        {!p && (
+          <Field label="نوع الربط (Adapter)" hint="الربط البرمجي لازم يكون متكتب في النظام الأول">
+            <select required value={adapter} onChange={(e) => setAdapter(e.target.value)}>
+              <option value="" disabled>اختار…</option>
+              {adapters.data?.items.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </Field>
+        )}
+        <Field label="مهلة الرد (ثانية)"><input dir="ltr" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} /></Field>
+        <Field label="تنبيه لما الرصيد المقدم يقل عن (ج)"><input dir="ltr" inputMode="decimal" value={alert} onChange={(e) => setAlert(e.target.value)} /></Field>
+        {!p && <p className="muted small">المزود الجديد بيبدأ موقوف. سجّل بيانات الربط، اربطه بالخدمات، موّله، وبعدين شغّله.</p>}
+        <ErrorBox error={error ?? adapters.error} />
+        <button className="btn primary" disabled={busy}>حفظ</button>
+      </form>
+    </Modal>
+  );
+}
+
+/** بيانات الربط بتتبعت للسيرفر وتتشفر هناك — ما بترجعش للواجهة تاني أبدًا */
+function CredentialsModal({ p, onClose, onDone }: { p: Provider; onClose: () => void; onDone: () => void }) {
+  const [rows, setRows] = useState<{ k: string; v: string }[]>([{ k: '', v: '' }]);
+  const { busy, error, run, setError } = useAction();
+  return (
+    <Modal title={`بيانات الربط — ${p.name}`} onClose={onClose}>
+      <form autoComplete="off" onSubmit={(e) => {
+        e.preventDefault();
+        const config = Object.fromEntries(rows.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v]));
+        if (!Object.keys(config).length) return setError(new Error('اكتب مفتاح واحد على الأقل'));
+        if (p.has_credentials && !window.confirm('البيانات الجديدة هتحل محل القديمة بالكامل. متأكد؟')) return;
+        void run(async () => { await put(`/admin/providers/${p.id}/credentials`, { config }); onDone(); });
+      }}>
+        <div className="alert warn small">
+          البيانات بتتشفر على السيرفر وما بتظهرش تاني لأي حد. {p.has_credentials && 'الحفظ هيستبدل البيانات الحالية كلها.'}
+        </div>
+        {rows.map((r, i) => (
+          <div key={i} className="form-grid">
+            <Field label="المفتاح"><input dir="ltr" placeholder="merchantCode" value={r.k} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))} /></Field>
+            <Field label="القيمة"><input dir="ltr" type="password" autoComplete="new-password" value={r.v} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))} /></Field>
+          </div>
+        ))}
+        <button type="button" className="link" onClick={() => setRows([...rows, { k: '', v: '' }])}>＋ مفتاح تاني</button>
+        <ErrorBox error={error} />
+        <div style={{ marginTop: 12 }}><button className="btn primary" disabled={busy}>حفظ وتشفير</button></div>
       </form>
     </Modal>
   );

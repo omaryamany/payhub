@@ -6,6 +6,8 @@ const NAV: { to: string; label: string; perm: string; icon: string }[] = [
   { to: '/transactions', label: 'العمليات', perm: 'transactions.view', icon: '⇄' },
   { to: '/agents', label: 'الوكلاء', perm: 'agents.view', icon: '◉' },
   { to: '/topups', label: 'شحن المحافظ', perm: 'topups.view', icon: '＋' },
+  { to: '/adjustments', label: 'تسويات المحافظ', perm: 'adjustments.request', icon: '±' },
+  { to: '/reports', label: 'التقارير', perm: 'reports.view', icon: '▤' },
   { to: '/providers', label: 'المزودين', perm: 'providers.view', icon: '⛁' },
   { to: '/services', label: 'الخدمات والعمولات', perm: 'services.view', icon: '☰' },
   { to: '/ledger', label: 'الحسابات', perm: 'ledger.view', icon: '∑' },
@@ -29,10 +31,10 @@ export function Layout() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <div className="who">
+          <NavLink to="/account" className={({ isActive }) => `who ${isActive ? 'active' : ''}`} title="حسابي والأمان">
             <strong>{me?.full_name}</strong>
-            <small>{me?.role_name}</small>
-          </div>
+            <small>{me?.role_name} • حسابي</small>
+          </NavLink>
           <button className="btn ghost wide" onClick={() => void logout()}>تسجيل خروج</button>
         </div>
       </aside>

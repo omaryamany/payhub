@@ -12,6 +12,8 @@ import { hashSecret } from '../src/common/auth/passwords';
 import { Database } from '../src/common/db/database';
 import { SmsService } from '../src/modules/sms/sms.service';
 import { PaymentsService } from '../src/modules/payments/payments.service';
+import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
+import { toCsv } from '../src/modules/reports/reports.service';
 
 let app: INestApplication;
 let base: string;
@@ -33,6 +35,14 @@ async function api(method: string, path: string, opts: { token?: string; body?: 
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
 }
+
+async function apiText(path: string, token: string) {
+  const res = await fetch(`${base}/api${path}`, { headers: { authorization: `Bearer ${token}` } });
+  const bytes = Buffer.from(await res.arrayBuffer());
+  return { status: res.status, text: bytes.toString('utf8'), type: res.headers.get('content-type') ?? '', disposition: res.headers.get('content-disposition') ?? '' };
+}
+
+const cairoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 /** مدير جديد لكل تشغيل، بيدخل بالـ 2FA ويغير كلمة السر */
 async function adminSession(roleCode: string) {
@@ -64,7 +74,7 @@ async function adminSession(roleCode: string) {
   await db.db.updateTable('admin_users').set({ totp_last_step: 0, failed_logins: 0 }).where('email', '=', email).execute();
   const v = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l2.body.mfaToken, code: authenticator.generate(secret) } });
   expect(v.status).toBe(200);
-  return { token: v.body.accessToken as string, email };
+  return { token: v.body.accessToken as string, email, secret };
 }
 
 function validNationalId() {
@@ -294,6 +304,146 @@ describe('PayHub end-to-end', () => {
       { 'idempotency-key': randomUUID() });
     expect(pay.body.status).toBe('SUCCESS');
     expect(pay.body.commission).toBe(100);
+  });
+
+  test('wallet adjustments: maker-checker, balanced posting, never negative', async () => {
+    const bal = async () => (await device.get('/agent/v1/me')).body.balance as number;
+    const before = await bal();
+
+    const badRef = await api('POST', '/admin/adjustments', { token: maker.token, body: { agentId, direction: 'CREDIT', amount: 500, reason: 'تعويض عن عملية متأخرة', transactionRef: 'NOPE0000NOPE0000' } });
+    expect(badRef.status).toBe(404);
+
+    const c = await api('POST', '/admin/adjustments', { token: maker.token, body: { agentId, direction: 'CREDIT', amount: 500, reason: 'تعويض عن عملية متأخرة' } });
+    expect(c.status).toBe(201);
+    expect((await api('POST', `/admin/adjustments/${c.body.id}/approve`, { token: maker.token, body: {} })).body.error.code).toBe('MAKER_CHECKER');
+    expect((await api('POST', `/admin/adjustments/${c.body.id}/approve`, { token: checker.token, body: {} })).body.status).toBe('APPROVED');
+    expect(await bal()).toBe(before + 500);
+    expect((await api('POST', `/admin/adjustments/${c.body.id}/reject`, { token: checker.token, body: {} })).body.error.code).toBe('ALREADY_DECIDED');
+
+    // خصم أكبر من الرصيد: الموافقة بتترفض والطلب يفضل معلق
+    const d = await api('POST', '/admin/adjustments', { token: maker.token, body: { agentId, direction: 'DEBIT', amount: 50_000_000, reason: 'خصم تجريبي أكبر من الرصيد' } });
+    const no = await api('POST', `/admin/adjustments/${d.body.id}/approve`, { token: checker.token, body: {} });
+    expect(no.body.error.code).toBe('INSUFFICIENT_BALANCE');
+    expect((await api('GET', `/admin/adjustments?status=PENDING&agentId=${agentId}`, { token: maker.token })).body.items.map((i: { id: number }) => i.id)).toContain(d.body.id);
+    expect((await api('POST', `/admin/adjustments/${d.body.id}/reject`, { token: checker.token, body: { note: 'مرفوض' } })).body.status).toBe('REJECTED');
+    expect(await bal()).toBe(before + 500);
+
+    const ops = await adminSession('OPERATIONS');
+    expect((await api('GET', '/admin/adjustments', { token: ops.token })).status).toBe(403);
+  });
+
+  test('reports: grouped summaries and safe CSV export', async () => {
+    const today = cairoToday();
+    const bySvc = await api('GET', `/admin/reports/summary?from=${today}&to=${today}&groupBy=service`, { token: checker.token });
+    expect(bySvc.status).toBe(200);
+    const voda = bySvc.body.rows.find((r: { key: string }) => r.key === 'VODAFONE_TOPUP');
+    expect(voda.success).toBeGreaterThan(0);
+    expect(bySvc.body.totals.net).toBe(bySvc.body.rows.reduce((s: number, r: { net: number }) => s + r.net, 0));
+
+    const byDay = await api('GET', `/admin/reports/summary?from=${today}&to=${today}&groupBy=day`, { token: checker.token });
+    expect(byDay.body.rows.map((r: { key: string }) => r.key)).toEqual([today]);
+    expect(byDay.body.totals.amount).toBe(bySvc.body.totals.amount);
+
+    const big = await api('GET', '/admin/reports/summary?from=2026-01-01&to=2026-12-31', { token: checker.token });
+    expect(big.body.error.code).toBe('RANGE_TOO_LARGE');
+
+    const csv = await apiText(`/admin/reports/transactions.csv?from=${today}&to=${today}&status=SUCCESS`, checker.token);
+    expect(csv.status).toBe(200);
+    expect(csv.type).toContain('text/csv');
+    expect(csv.disposition).toContain('attachment');
+    expect(csv.text.startsWith('\uFEFF')).toBe(true);
+    expect(csv.text).toContain('010*****670');
+
+    const st = await apiText(`/admin/reports/agents/${agentId}/statement.csv?from=${today}&to=${today}`, checker.token);
+    expect(st.text.split('\r\n').length).toBeGreaterThan(3);
+
+    // العمليات بتاخد reports.view بس، من غير export
+    const ops = await adminSession('OPERATIONS');
+    expect((await api('GET', `/admin/reports/summary?from=${today}&to=${today}`, { token: ops.token })).status).toBe(200);
+    expect((await apiText(`/admin/reports/transactions.csv?from=${today}&to=${today}`, ops.token)).status).toBe(403);
+
+    expect(toCsv(['a', 'b'], [['=HYPERLINK("x")', -5], ['@cmd', 'عادي']])).toBe('\uFEFFa,b\r\n"\'=HYPERLINK(""x"")",-5\r\n\'@cmd,عادي\r\n');
+    const exports = await db.db.selectFrom('audit_logs').select('id').where('action', '=', 'report.export').execute();
+    expect(exports.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('catalog management: new service, routing and commission guards', async () => {
+    expect(() => assertSafeRegex('^(a+)+$')).toThrow();
+    expect(() => assertSafeRegex('[0-9]{11}')).toThrow();
+    expect(() => assertSafeRegex('^01[0125][0-9]{8}$')).not.toThrow();
+    expect(() => assertSafeRegex('^0[2-9][0-9]{7,8}$')).not.toThrow();
+
+    const suffix = run.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cat = await api('POST', '/admin/catalog/categories', { token: maker.token, body: { code: `CAT_${suffix}`, nameAr: 'قسم اختبار', nameEn: 'Test cat', icon: 'bolt' } });
+    expect(cat.status).toBe(201);
+    const dupCat = await api('POST', '/admin/catalog/categories', { token: maker.token, body: { code: `CAT_${suffix}`, nameAr: 'قسم اختبار', nameEn: 'Test cat' } });
+    expect(dupCat.body.error.code).toBe('DUPLICATE_CODE');
+
+    const svcBody = {
+      code: `SVC_${suffix}`, categoryId: cat.body.id, nameAr: 'خدمة اختبار', nameEn: 'Test service', kind: 'TOPUP', requiresInquiry: false,
+      inputLabelAr: 'رقم الموبايل', inputRegex: '^(0+)+$', minAmount: 500, maxAmount: 50_000,
+    };
+    expect((await api('POST', '/admin/catalog/services', { token: maker.token, body: svcBody })).body.error.code).toBe('INVALID_REGEX');
+    const svc = await api('POST', '/admin/catalog/services', { token: maker.token, body: { ...svcBody, inputRegex: '^01[0-9]{9}$' } });
+    expect(svc.status).toBe(201);
+    const serviceId = svc.body.id as number;
+
+    const route = { providerId: 1, providerServiceCode: 'TEST-1', commissionBp: 50, commissionFixed: 0, priority: 10 };
+    expect((await api('PUT', `/admin/catalog/services/${serviceId}/routes`, { token: maker.token, body: route })).status).toBe(200);
+    expect((await api('PUT', `/admin/services/${serviceId}/tier-commission`, { token: maker.token, body: { tierId: 1, agentBp: 100, agentFixed: 0 } })).body.error.code).toBe('COMMISSION_TOO_HIGH');
+    expect((await api('PUT', `/admin/services/${serviceId}/tier-commission`, { token: maker.token, body: { tierId: 1, agentBp: 30, agentFixed: 0 } })).status).toBe(200);
+    expect((await api('PUT', `/admin/catalog/services/${serviceId}/routes`, { token: maker.token, body: { ...route, commissionBp: 20 } })).body.error.code).toBe('COMMISSION_TOO_LOW');
+
+    const empty = await api('PATCH', `/admin/catalog/services/${serviceId}`, { token: maker.token, body: {} });
+    expect(empty.status).toBe(400);
+    expect((await api('PATCH', `/admin/catalog/services/${serviceId}`, { token: maker.token, body: { status: 'ACTIVE', nameAr: 'خدمة اختبار ٢' } })).status).toBe(200);
+
+    const catalog = await device.get('/agent/v1/catalog');
+    const mine = catalog.body.items.flatMap((c: { services: { code: string; name: string }[] }) => c.services).find((x: { code: string }) => x.code === `SVC_${suffix}`);
+    expect(mine.name).toBe('خدمة اختبار ٢');
+    expect(mine.commission.bp).toBe(30);
+
+    expect((await api('PATCH', `/admin/catalog/categories/${cat.body.id}`, { token: maker.token, body: { isActive: false } })).status).toBe(200);
+    const after = await device.get('/agent/v1/catalog');
+    expect(after.body.items.some((c: { code: string }) => c.code === `CAT_${suffix}`)).toBe(false);
+  });
+
+  test('provider setup: registered adapters only, starts disabled with a float account', async () => {
+    const ad = await api('GET', '/admin/provider-admin/adapters', { token: maker.token });
+    expect(ad.body.items).toContain('mock');
+    const code = `PRV_${run.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
+    expect((await api('POST', '/admin/provider-admin', { token: maker.token, body: { code, name: 'مزود اختبار', adapter: 'evil' } })).body.error.code).toBe('UNKNOWN_ADAPTER');
+    const p = await api('POST', '/admin/provider-admin', { token: maker.token, body: { code, name: 'مزود اختبار', adapter: 'mock', lowFloatAlert: 100_000 } });
+    expect(p.status).toBe(201);
+    expect((await api('PATCH', `/admin/provider-admin/${p.body.id}`, { token: maker.token, body: { timeoutMs: 8000 } })).status).toBe(200);
+    const list = await api('GET', '/admin/providers', { token: maker.token });
+    const mine = list.body.find((x: { id: number }) => x.id === p.body.id);
+    expect(mine.status).toBe('DISABLED');
+    expect(mine.timeout_ms).toBe(8000);
+    expect(mine.has_credentials).toBe(false);
+    expect(mine.floatBalance).toBe(0);
+    expect((await api('POST', '/admin/provider-admin', { token: checker.token, body: { code: `${code}X`, name: 'x', adapter: 'mock' } })).status).toBe(403);
+  });
+
+  test('admin can see own sessions and sign out other devices', async () => {
+    const a = await adminSession('AUDITOR');
+    // دخول من جهاز تاني لنفس الموظف
+    const l = await api('POST', '/admin/auth/login', { body: { email: a.email, password: 'NewStrongPass2026' } });
+    await db.db.updateTable('admin_users').set({ totp_last_step: 0 }).where('email', '=', a.email).execute();
+    const v = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l.body.mfaToken, code: authenticator.generate(a.secret) } });
+    const second = v.body.accessToken as string;
+
+    const list = await api('GET', '/admin/me/sessions', { token: second });
+    expect(list.body.items.length).toBe(2);
+    expect(list.body.items.filter((s: { current: boolean }) => s.current).length).toBe(1);
+
+    // ما يقدرش يلغي جلسة حد تاني
+    const others = await db.db.selectFrom('sessions').select('id').where('subject_type', '=', 'AGENT').limit(1).executeTakeFirstOrThrow();
+    expect((await api('POST', `/admin/me/sessions/${others.id}/revoke`, { token: second })).status).toBe(404);
+
+    expect((await api('POST', '/admin/me/sessions/revoke-others', { token: second })).status).toBe(204);
+    expect((await api('GET', '/admin/me/sessions', { token: a.token })).status).toBe(401);
+    expect((await api('GET', '/admin/me/sessions', { token: second })).body.items.length).toBe(1);
   });
 
   test('refresh token rotation detects reuse and kills the session family', async () => {

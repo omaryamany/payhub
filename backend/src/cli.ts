@@ -16,9 +16,19 @@ async function main() {
     try { process.loadEnvFile(join(__dirname, '..', '.env')); } catch { /* الإعدادات من متغيرات البيئة */ }
   }
 
+  if (cmd === 'db-migrate') {
+    const { runMigrations } = await import('./db-setup');
+    const applied = await runMigrations(args[0] ?? join(__dirname, '..', '..', 'database'));
+    console.log(applied.length ? `Applied: ${applied.join(', ')}` : 'Up to date');
+    return;
+  }
+
   if (cmd === 'db-setup') {
     const { dbSetup } = await import('./db-setup');
-    await dbSetup(args[0] ?? join(__dirname, '..', '..', 'database'));
+    const dir = args[0] ?? join(__dirname, '..', '..', 'database');
+    await dbSetup(dir);
+    const { runMigrations } = await import('./db-setup');
+    await runMigrations(dir);
     console.log('Database ready. Next: create-admin <email> "<name>"');
     return;
   }
@@ -51,7 +61,7 @@ async function main() {
       const { AuditService } = await import('./common/audit/audit.service');
       console.log(await new AuditService(database).verifyChain());
     } else {
-      throw new Error('commands: db-setup | create-admin | gen-keys | verify-audit');
+      throw new Error('commands: db-setup | db-migrate | create-admin | gen-keys | verify-audit');
     }
   } finally {
     await database.db.destroy();

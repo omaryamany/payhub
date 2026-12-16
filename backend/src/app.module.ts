@@ -15,7 +15,12 @@ import {
   AdminAgentsController, AdminAuditController, AdminLedgerController, AdminProvidersController, AdminServicesController,
   AdminTopupsController, AdminTransactionsController, AdminUsersController, DashboardController,
 } from './modules/admin-api.controllers';
+import {
+  AdminAdjustmentsController, AdminCatalogController, AdminMySessionsController, AdminProviderSetupController, AdminReportsController,
+} from './modules/admin-tools.controllers';
+import { AdjustmentsService } from './modules/adjustments/adjustments.service';
 import { AdminsService } from './modules/admins/admins.service';
+import { ReportsService } from './modules/reports/reports.service';
 import { AgentApiController } from './modules/agent-api.controllers';
 import { AgentsService } from './modules/agents/agents.service';
 import { AdminAuthService } from './modules/auth/admin-auth.service';
@@ -64,11 +69,12 @@ import { TopupsService } from './modules/topups/topups.service';
     AdminAuthController, AgentAuthController,
     DashboardController, AdminAgentsController, AdminTopupsController, AdminProvidersController, AdminServicesController,
     AdminTransactionsController, AdminLedgerController, AdminAuditController, AdminUsersController,
+    AdminAdjustmentsController, AdminReportsController, AdminCatalogController, AdminProviderSetupController, AdminMySessionsController,
     AgentApiController,
   ],
   providers: [
     AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, TopupsService, ProvidersService,
-    CatalogService, PaymentsService, DashboardService, AdminsService,
+    CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],

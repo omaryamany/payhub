@@ -262,6 +262,21 @@ export interface WalletTopupsTable {
   created_at: Generated<Date>;
 }
 
+export interface WalletAdjustmentsTable {
+  id: Generated<number>;
+  agent_id: number;
+  direction: 'CREDIT' | 'DEBIT';
+  amount: number;
+  reason: string;
+  transaction_id: number | null;
+  status: Decision;
+  requested_by: number;
+  decided_by: number | null;
+  decided_at: TsNull;
+  decision_note: string | null;
+  created_at: Generated<Date>;
+}
+
 export interface ProviderFundingsTable {
   id: Generated<number>;
   provider_id: number;
@@ -312,6 +327,7 @@ export interface DB {
   transaction_events: TransactionEventsTable;
   wallet_topups: WalletTopupsTable;
   provider_fundings: ProviderFundingsTable;
+  wallet_adjustments: WalletAdjustmentsTable;
   audit_logs: AuditLogsTable;
 }
 

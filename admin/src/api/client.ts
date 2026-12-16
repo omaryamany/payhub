@@ -80,3 +80,23 @@ export function qs(params: Record<string, string | number | undefined | null>) {
   const s = u.toString();
   return s ? `?${s}` : '';
 }
+
+/** تنزيل ملف (CSV) بنفس التوثيق — الرابط العادي ما ينفعش لأن التوكن في الذاكرة مش في كوكي */
+export async function download(path: string, fallbackName = 'export.csv') {
+  let res = await raw('GET', path);
+  if (res.status === 401 && accessToken && (await tryRefresh())) res = await raw('GET', path);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const { code = 'ERROR', message = 'حصل خطأ', ...details } = data?.error ?? {};
+    throw new ApiError(res.status, code, message, details);
+  }
+  const name = res.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

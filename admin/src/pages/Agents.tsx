@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { get, patch, post, qs } from '../api/client';
+import { download, get, patch, post, qs } from '../api/client';
+import { AdjustmentModal } from './Finance';
 import { useAuth } from '../auth/AuthContext';
 import {
   Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, date, money, toPiasters, useAction, useLoad,
@@ -143,7 +144,7 @@ export function AgentDetailPage() {
   const { data: a, error, reload } = useLoad(() => get<AgentDetail>(`/admin/agents/${id}`), [id]);
   const stmt = useLoad(() => (can('ledger.view') ? get<Statement>(`/admin/ledger/agents/${id}/statement`) : Promise.resolve(null)), [id]);
   const [pii, setPii] = useState<Pii | null>(null);
-  const [modal, setModal] = useState<null | 'reveal' | 'limits' | 'revoke' | 'topup'>(null);
+  const [modal, setModal] = useState<null | 'reveal' | 'limits' | 'revoke' | 'topup' | 'adjust' | 'export'>(null);
   const [deviceToRevoke, setDeviceToRevoke] = useState<number | null>(null);
   const act = useAction();
 
@@ -169,6 +170,7 @@ export function AgentDetailPage() {
             }}>موافقة KYC وتفعيل</button>
           )}
           {a.status === 'ACTIVE' && can('topups.request') && <button className="btn" onClick={() => setModal('topup')}>طلب شحن محفظة</button>}
+          {a.status !== 'CLOSED' && a.status !== 'PENDING_KYC' && can('adjustments.request') && <button className="btn" onClick={() => setModal('adjust')}>± تسوية</button>}
           {a.status === 'ACTIVE' && can('agents.update') && <button className="btn danger" onClick={() => setStatus('SUSPENDED', 'إيقاف الوكيل هيخرجه من التطبيق فورًا. متأكد؟')}>إيقاف</button>}
           {a.status === 'SUSPENDED' && can('agents.update') && <button className="btn" onClick={() => setStatus('ACTIVE', 'إعادة تفعيل الوكيل؟')}>إعادة تفعيل</button>}
         </>}
@@ -231,7 +233,10 @@ export function AgentDetailPage() {
       </Card>
 
       {stmt.data && (
-        <Card title="كشف حساب المحفظة" actions={<Link to={`/transactions?agentId=${a.id}`} className="btn ghost sm">عمليات الوكيل</Link>}>
+        <Card title="كشف حساب المحفظة" actions={<div className="row-actions">
+          {can('reports.export') && <button className="btn ghost sm" onClick={() => setModal('export')}>⇩ تصدير كشف حساب</button>}
+          <Link to={`/transactions?agentId=${a.id}`} className="btn ghost sm">عمليات الوكيل</Link>
+        </div>}>
           {stmt.data.items.length === 0 ? <Empty /> : (
             <table className="table compact">
               <thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th><th>الرصيد بعدها</th></tr></thead>
@@ -259,6 +264,8 @@ export function AgentDetailPage() {
       )}
       {modal === 'limits' && <LimitsModal agent={a} onClose={() => setModal(null)} onSaved={() => { setModal(null); void reload(); }} />}
       {modal === 'topup' && <TopupRequestModal agentId={a.id} onClose={() => setModal(null)} onDone={() => setModal(null)} />}
+      {modal === 'adjust' && <AdjustmentModal agent={a} onClose={() => setModal(null)} onDone={() => setModal(null)} />}
+      {modal === 'export' && <StatementExportModal agentId={a.id} onClose={() => setModal(null)} />}
     </>
   );
 }
@@ -343,3 +350,23 @@ export function TopupRequestModal({ agentId, onClose, onDone }: { agentId?: numb
   );
 }
 
+
+function StatementExportModal({ agentId, onClose }: { agentId: number; onClose: () => void }) {
+  const day = (offset: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() + offset * 86_400_000));
+  const [from, setFrom] = useState(day(-29));
+  const [to, setTo] = useState(day(0));
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title="تصدير كشف حساب" onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await download(`/admin/reports/agents/${agentId}/statement.csv${qs({ from, to })}`); onClose(); }); }}>
+        <div className="form-grid">
+          <Field label="من"><input type="date" required value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+          <Field label="إلى"><input type="date" required value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+        </div>
+        <p className="muted small">ملف CSV بيفتح في Excel — أقصى مدة 93 يوم. التصدير بيتسجل في سجل التدقيق.</p>
+        <ErrorBox error={error} />
+        <button className="btn primary" disabled={busy}>تنزيل</button>
+      </form>
+    </Modal>
+  );
+}

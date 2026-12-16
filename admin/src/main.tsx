@@ -10,7 +10,10 @@ import { AgentDetailPage, AgentsPage } from './pages/Agents';
 import { DashboardPage } from './pages/Dashboard';
 import { ChangePasswordPage, LoginPage } from './pages/Login';
 import { ProvidersPage, TopupsPage, TransactionDetailPage, TransactionsPage } from './pages/Operations';
-import { AdminsPage, AuditPage, LedgerPage, ServicesPage } from './pages/Settings';
+import { AdminsPage, AuditPage, LedgerPage } from './pages/Settings';
+import { ServicesPage } from './pages/Catalog';
+import { AdjustmentsPage, ReportsPage } from './pages/Finance';
+import { MyAccountPage } from './pages/Account';
 import './styles.css';
 import { DemoSmsPage } from './pages/DemoSms';
 
@@ -28,7 +31,7 @@ function App() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route index element={can('dashboard.view') ? <DashboardPage /> : <Navigate to="/transactions" />} />
+        <Route index element={can('dashboard.view') ? <DashboardPage /> : <Navigate to={can('transactions.view') ? '/transactions' : '/account'} />} />
         <Route path="transactions" element={<Guard perm="transactions.view"><TransactionsPage /></Guard>} />
         <Route path="transactions/:id" element={<Guard perm="transactions.view"><TransactionDetailPage /></Guard>} />
         <Route path="agents" element={<Guard perm="agents.view"><AgentsPage /></Guard>} />
@@ -36,6 +39,9 @@ function App() {
         <Route path="topups" element={<Guard perm="topups.view"><TopupsPage /></Guard>} />
         <Route path="providers" element={<Guard perm="providers.view"><ProvidersPage /></Guard>} />
         <Route path="services" element={<Guard perm="services.view"><ServicesPage /></Guard>} />
+        <Route path="adjustments" element={<Guard perm="adjustments.request"><AdjustmentsPage /></Guard>} />
+        <Route path="reports" element={<Guard perm="reports.view"><ReportsPage /></Guard>} />
+        <Route path="account" element={<MyAccountPage />} />
         <Route path="ledger" element={<Guard perm="ledger.view"><LedgerPage /></Guard>} />
         <Route path="audit" element={<Guard perm="audit.view"><AuditPage /></Guard>} />
         <Route path="admins" element={<Guard perm="admins.manage"><AdminsPage /></Guard>} />

@@ -1,5 +1,5 @@
 import { Global, Injectable, Module, OnModuleDestroy } from '@nestjs/common';
-import { Kysely, MysqlDialect, Transaction } from 'kysely';
+import { CompiledQuery, Kysely, MysqlDialect, Transaction } from 'kysely';
 import { readFileSync } from 'node:fs';
 import { createPool } from 'mysql2';
 import { env, isLocalHost } from '../../config/env';
@@ -40,6 +40,9 @@ export class Database implements OnModuleDestroy {
           // نفس الإعدادات لكل اتصال: UTC وعزل REPEATABLE READ (الافتراضي في InnoDB)
           // multipleStatements مقفولة (الافتراضي) — حماية إضافية ضد SQL injection
         }),
+        // كل اتصال بالـ UTC — CURRENT_TIMESTAMP والتواريخ اللي بنبعتها لازم يبقوا نفس المرجع
+        // مهما كان توقيت سيرفر MySQL (مهم على الاستضافات المشتركة)
+        onCreateConnection: async (conn) => { await conn.executeQuery(CompiledQuery.raw("SET time_zone = '+00:00'")); },
       }),
     });
   }
