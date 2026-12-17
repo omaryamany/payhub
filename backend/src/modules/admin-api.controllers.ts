@@ -230,7 +230,8 @@ export class AdminTransactionsController {
     let query = this.database.db.selectFrom('transactions as t')
       .innerJoin('agents as a', 'a.id', 't.agent_id')
       .innerJoin('services as s', 's.id', 't.service_id')
-      .innerJoin('providers as p', 'p.id', 't.provider_id');
+      .innerJoin('providers as p', 'p.id', 't.provider_id')
+      .leftJoin('service_products as sp', 'sp.id', 't.product_id');
     if (q.status) query = query.where('t.status', '=', q.status);
     if (q.agentId) query = query.where('t.agent_id', '=', q.agentId);
     if (q.ref) query = query.where('t.public_ref', '=', q.ref.toUpperCase());
@@ -241,7 +242,7 @@ export class AdminTransactionsController {
       query.select([
         't.id', 't.public_ref', 't.status', 't.amount', 't.customer_fee', 't.provider_commission', 't.agent_commission',
         't.billing_account_masked', 't.provider_ref', 't.created_at', 't.completed_at',
-        'a.id as agent_id', 'a.code as agent_code', 'a.shop_name', 's.name_ar as service', 'p.name as provider',
+        'a.id as agent_id', 'a.code as agent_code', 'a.shop_name', 's.name_ar as service', 'p.name as provider', 'sp.name_ar as product',
       ]).orderBy('t.id', 'desc').limit(q.pageSize).offset((q.page - 1) * q.pageSize).execute(),
       query.select((eb) => eb.fn.countAll<number>().as('c')).executeTakeFirstOrThrow(),
     ]);
@@ -260,13 +261,25 @@ export class AdminTransactionsController {
       .innerJoin('agents as a', 'a.id', 't.agent_id')
       .innerJoin('services as s', 's.id', 't.service_id')
       .innerJoin('providers as p', 'p.id', 't.provider_id')
+      .leftJoin('service_products as sp', 'sp.id', 't.product_id')
       .select([
         't.id', 't.public_ref', 't.status', 't.amount', 't.customer_fee', 't.provider_commission', 't.agent_commission',
         't.billing_account_masked', 't.provider_ref', 't.provider_code', 't.provider_message', 't.inquiry_ref', 't.status_checks',
-        't.next_check_at', 't.created_at', 't.completed_at', 't.device_id',
-        'a.id as agent_id', 'a.code as agent_code', 'a.shop_name', 's.name_ar as service', 'p.name as provider',
+        't.next_check_at', 't.created_at', 't.completed_at', 't.device_id', 't.receipt_enc',
+        'a.id as agent_id', 'a.code as agent_code', 'a.shop_name', 's.name_ar as service', 's.kind as service_kind', 'p.name as provider',
+        'sp.name_ar as product', 'sp.code as product_code',
       ]).where('t.id', '=', id).executeTakeFirst();
     if (!t) throw Errors.notFound('TRANSACTION');
+    const { receipt_enc, ...tx } = t;
+    // الموظف بيشوف بيانات الإيصال مخفية (آخر 4 أرقام بس) — الرقم السري الكامل للوكيل صاحب العملية بس
+    const receipt = this.payments.readReceipt(receipt_enc);
+    const receiptMasked = receipt
+      ? Object.fromEntries(Object.entries(receipt).map(([k, v]) => [k, v.length > 4 ? `${'•'.repeat(Math.min(v.length - 4, 10))}${v.slice(-4)}` : v]))
+      : null;
+    const [disputes, riskEvents] = await Promise.all([
+      this.database.db.selectFrom('disputes').select(['id', 'status', 'reason', 'created_at']).where('transaction_id', '=', id).orderBy('id', 'desc').execute(),
+      this.database.db.selectFrom('risk_events').select(['id', 'rule_code', 'action', 'detail', 'reviewed_at']).where('transaction_id', '=', id).execute(),
+    ]);
     const [events, entries] = await Promise.all([
       this.database.db.selectFrom('transaction_events').selectAll().where('transaction_id', '=', id).orderBy('id').execute(),
       this.database.db.selectFrom('journal_entries as e').innerJoin('journal_lines as l', 'l.entry_id', 'e.id')
@@ -275,8 +288,9 @@ export class AdminTransactionsController {
         .where('e.reference_type', '=', 'transaction').where('e.reference_id', '=', id).orderBy('l.id').execute(),
     ]);
     return {
-      ...t, amount: Number(t.amount), customer_fee: Number(t.customer_fee), provider_commission: Number(t.provider_commission),
+      ...tx, amount: Number(t.amount), customer_fee: Number(t.customer_fee), provider_commission: Number(t.provider_commission),
       agent_commission: Number(t.agent_commission), events, ledger: entries.map((e) => ({ ...e, amount: Number(e.amount) })),
+      receipt: receiptMasked, disputes, riskEvents,
     };
   }
 

@@ -185,7 +185,7 @@ export function AgentDetailPage() {
       </div>
 
       <div className="grid-2">
-        <Card title="البيانات الشخصية" actions={can('agents.view_pii') && !pii && <button className="btn ghost sm" onClick={() => setModal('reveal')}>🔓 عرض كامل</button>}>
+        <Card title="البيانات الشخصية" actions={can('agents.view_pii') && !pii && <button className="btn ghost sm" onClick={() => setModal('reveal')}>عرض كامل</button>}>
           <dl className="kv">
             <dt>صاحب المحل</dt><dd>{pii?.ownerName ?? '••••••••'}</dd>
             <dt>الرقم القومي</dt><dd className="mono" dir="ltr">{pii?.nationalId ?? '••••••••••••••'}</dd>
@@ -234,7 +234,7 @@ export function AgentDetailPage() {
 
       {stmt.data && (
         <Card title="كشف حساب المحفظة" actions={<div className="row-actions">
-          {can('reports.export') && <button className="btn ghost sm" onClick={() => setModal('export')}>⇩ تصدير كشف حساب</button>}
+          {can('reports.export') && <button className="btn ghost sm" onClick={() => setModal('export')}>تصدير كشف حساب</button>}
           <Link to={`/transactions?agentId=${a.id}`} className="btn ghost sm">عمليات الوكيل</Link>
         </div>}>
           {stmt.data.items.length === 0 ? <Empty /> : (

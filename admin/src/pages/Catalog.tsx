@@ -1,118 +1,254 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { get, patch, post, put } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, count, money, toPiasters, useAction, useLoad } from '../components/ui';
+import { Icon } from '../components/Icon';
+import { Badge, Empty, ErrorBox, Field, Modal, PageHeader, count, money, toPiasters, useAction, useLoad } from '../components/ui';
 
 interface Route { id: number; provider_id: number; provider: string; provider_service_code: string; commission_bp: number; commission_fixed: number; priority: number; status: string }
-interface Service {
-  id: number; code: string; name_ar: string; name_en: string; kind: 'TOPUP' | 'BILL' | 'VOUCHER'; requires_inquiry: boolean;
-  input_label_ar: string; input_regex: string; min_amount: number; max_amount: number; customer_fee: number; status: string;
-  sort_order: number; category_id: number; category: string;
-  providers: Route[];
-  tiers: { tier_id: number; tier: string; agent_bp: number; agent_fixed: number }[];
+interface Product {
+  id: number; code: string; name_ar: string; name_en: string; description_ar: string | null; price: number; status: string; sort_order: number;
+  sold30d: number; providerCodes: { providerId: number; code: string }[];
 }
-interface Category { id: number; code: string; name_ar: string; name_en: string; icon: string | null; sort_order: number; is_active: boolean; services: number }
+interface Service {
+  id: number; code: string; name_ar: string; name_en: string; description_ar: string | null; kind: 'TOPUP' | 'BILL' | 'VOUCHER';
+  pricing: 'RANGE' | 'PRODUCTS'; requires_inquiry: boolean; input_label_ar: string; input_regex: string; min_amount: number; max_amount: number;
+  customer_fee: number; status: string; sort_order: number; category_id: number; category: string;
+  providers: Route[]; tiers: { tier_id: number; tier: string; agent_bp: number; agent_fixed: number }[]; products: Product[];
+}
+interface Category {
+  id: number; parent_id: number | null; code: string; name_ar: string; name_en: string; description_ar: string | null; icon: string | null;
+  sort_order: number; is_active: boolean; services: number; activeServices: number;
+}
 interface Provider { id: number; name: string; code: string; status: string }
 interface Tier { id: number; name_ar: string }
 
-const KIND: Record<string, string> = { TOPUP: 'شحن رصيد', BILL: 'فاتورة', VOUCHER: 'كارت/قسيمة' };
-const pct = (bp: number) => `${(bp / 100).toFixed(2)}%`;
+const KIND: Record<string, string> = { TOPUP: 'شحن رصيد', BILL: 'فاتورة', VOUCHER: 'كارت برقم سري' };
+const MAX_DEPTH = 3;
+const pct = (bp: number) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
 const commission = (bp: number, fixed: number) => [bp ? pct(bp) : '', fixed ? money(fixed) : ''].filter(Boolean).join(' + ') || '—';
 const egpText = (p: number) => (p / 100).toFixed(2).replace(/\.00$/, '');
+
+/** شجرة الأقسام: ترتيب، عمق، ومسار كل قسم */
+function useTree(cats: Category[] | null) {
+  return useMemo(() => {
+    const list = cats ?? [];
+    const byId = new Map(list.map((c) => [c.id, c]));
+    const children = (id: number | null) => list.filter((c) => c.parent_id === id);
+    const path = (id: number): Category[] => {
+      const out: Category[] = [];
+      for (let c = byId.get(id); c && out.length <= MAX_DEPTH; c = c.parent_id ? byId.get(c.parent_id) : undefined) out.unshift(c);
+      return out;
+    };
+    const depthOf = (id: number) => path(id).length;
+    const height = (id: number): number => 1 + Math.max(0, ...children(id).map((c) => height(c.id)));
+    const descendants = (id: number): number[] => children(id).flatMap((c) => [c.id, ...descendants(c.id)]);
+    const ordered: { c: Category; depth: number }[] = [];
+    const walk = (id: number | null, depth: number) => children(id).forEach((c) => { ordered.push({ c, depth }); walk(c.id, depth + 1); });
+    walk(null, 1);
+    return { byId, children, path, depthOf, height, descendants, ordered };
+  }, [cats]);
+}
+type Tree = ReturnType<typeof useTree>;
 
 export function ServicesPage() {
   const { can } = useAuth();
   const manage = can('services.manage');
   const services = useLoad(() => get<Service[]>('/admin/services'), []);
   const cats = useLoad(() => get<Category[]>('/admin/catalog/categories'), []);
-  const [filter, setFilter] = useState<number | 'ALL'>('ALL');
+  const tree = useTree(cats.data);
+  const [params, setParams] = useSearchParams();
+  const selected = params.get('cat') ? Number(params.get('cat')) : null;
+  const [query, setQuery] = useState('');
   const [modal, setModal] = useState<
-    | { kind: 'service'; s?: Service } | { kind: 'route'; s: Service; r?: Route } | { kind: 'tier'; s: Service; tierId?: number }
-    | { kind: 'category'; c?: Category } | null
+    | { kind: 'service'; s?: Service; categoryId?: number } | { kind: 'route'; s: Service; r?: Route } | { kind: 'tier'; s: Service; tierId?: number }
+    | { kind: 'category'; c?: Category; parentId?: number | null } | { kind: 'product'; s: Service; p?: Product } | null
   >(null);
   const act = useAction();
   const reload = () => { void services.reload(); void cats.reload(); };
-  const list = services.data?.filter((s) => filter === 'ALL' || s.category_id === filter) ?? [];
+  const close = () => setModal(null);
+  const done = () => { setModal(null); reload(); };
+
+  const current = selected ? tree.byId.get(selected) ?? null : null;
+  const scope = current ? new Set([current.id, ...tree.descendants(current.id)]) : null;
+  const q = query.trim().toLowerCase();
+  const list = (services.data ?? []).filter((s) => (!scope || scope.has(s.category_id))
+    && (!q || s.name_ar.includes(q) || s.code.toLowerCase().includes(q) || s.products.some((p) => p.name_ar.includes(q) || p.code.toLowerCase().includes(q))));
+  const totalIn = (id: number) => (services.data ?? []).filter((s) => s.category_id === id || tree.descendants(id).includes(s.category_id)).length;
+  const select = (id: number | null) => setParams(id ? { cat: String(id) } : {});
 
   return (
     <>
-      <PageHeader title="الخدمات والعمولات" subtitle="الأقسام، الخدمات، ربط كل خدمة بالمزودين، وعمولة كل شريحة وكلاء"
+      <PageHeader title="الكتالوج والعمولات" subtitle="أقسام وأقسام فرعية، الخدمات وفئاتها الثابتة (كروت وباقات)، ربط كل خدمة بالمزودين، وعمولة كل شريحة"
         actions={manage && <>
-          <button className="btn" onClick={() => setModal({ kind: 'category' })}>＋ قسم</button>
-          <button className="btn primary" onClick={() => setModal({ kind: 'service' })}>＋ خدمة</button>
+          <button className="btn" onClick={() => setModal({ kind: 'category', parentId: null })}><Icon name="folder" size={16} />قسم رئيسي</button>
+          <button className="btn primary" onClick={() => setModal({ kind: 'service', categoryId: current?.id })}><Icon name="plus" size={16} />خدمة</button>
         </>} />
       <ErrorBox error={services.error ?? cats.error ?? act.error} />
 
-      <Card title="الأقسام">
-        <div className="chips">
-          <button className={`btn sm ${filter === 'ALL' ? 'primary' : 'ghost'}`} onClick={() => setFilter('ALL')}>الكل ({count(services.data?.length)})</button>
-          {cats.data?.map((c) => (
-            <span key={c.id} className="chip">
-              <button className={`link ${filter === c.id ? 'strong' : ''}`} onClick={() => setFilter(c.id)}>{c.name_ar} ({count(c.services)})</button>
-              {!c.is_active && <Badge status="DISABLED" />}
-              {manage && <button className="link small" onClick={() => setModal({ kind: 'category', c })} aria-label={`تعديل ${c.name_ar}`}>✎</button>}
-            </span>
+      <div className="catalog">
+        <aside className="card cat-tree" aria-label="أقسام الكتالوج">
+          <button className={`cat-node${selected == null ? ' on' : ''}`} onClick={() => select(null)}>
+            <Icon name="grid" size={16} /><span className="cat-name">كل الخدمات</span><span className="cat-count">{count(services.data?.length)}</span>
+          </button>
+          {tree.ordered.map(({ c, depth }) => (
+            <button key={c.id} className={`cat-node${selected === c.id ? ' on' : ''}${c.is_active ? '' : ' off'}`}
+              style={{ paddingInlineStart: 10 + (depth - 1) * 18 }} onClick={() => select(c.id)} title={c.is_active ? undefined : 'مخفي عن الوكلاء'}>
+              <Icon name={depth === 1 ? 'folder' : 'chevron'} size={depth === 1 ? 16 : 12} />
+              <span className="cat-name">{c.name_ar}</span>
+              <span className="cat-count">{count(totalIn(c.id))}</span>
+            </button>
+          ))}
+          {cats.data?.length === 0 && <Empty>مفيش أقسام لسه</Empty>}
+        </aside>
+
+        <div>
+          {current ? (
+            <section className="card cat-head">
+              <nav className="crumbs" aria-label="مسار القسم">
+                <button className="link" onClick={() => select(null)}>الكتالوج</button>
+                {tree.path(current.id).map((c) => (
+                  <span key={c.id}><Icon name="chevron" size={12} />{c.id === current.id ? <strong>{c.name_ar}</strong> : <button className="link" onClick={() => select(c.id)}>{c.name_ar}</button>}</span>
+                ))}
+              </nav>
+              <div className="cat-title">
+                <div>
+                  <h2>{current.name_ar} {!current.is_active && <Badge status="DISABLED" />}</h2>
+                  <p className="muted small"><span className="mono">{current.code}</span>{current.description_ar && <> · {current.description_ar}</>}</p>
+                </div>
+                {manage && (
+                  <div className="actions">
+                    <button className="btn sm ghost" onClick={() => setModal({ kind: 'category', c: current })}><Icon name="edit" size={15} />تعديل القسم</button>
+                    {tree.depthOf(current.id) < MAX_DEPTH && <button className="btn sm" onClick={() => setModal({ kind: 'category', parentId: current.id })}><Icon name="folder" size={15} />قسم فرعي</button>}
+                    <button className="btn sm primary" onClick={() => setModal({ kind: 'service', categoryId: current.id })}><Icon name="plus" size={15} />خدمة هنا</button>
+                  </div>
+                )}
+              </div>
+              {tree.children(current.id).length > 0 && (
+                <div className="subcats">
+                  {tree.children(current.id).map((c) => (
+                    <button key={c.id} className={`subcat${c.is_active ? '' : ' off'}`} onClick={() => select(c.id)}>
+                      <Icon name="folder" size={16} /><span>{c.name_ar}</span><small>{count(totalIn(c.id))} خدمة</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          <div className="search-input catalog-search">
+            <Icon name="search" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="دوّر بالاسم أو الكود أو الفئة…" aria-label="بحث في الخدمات" />
+          </div>
+
+          {services.data && list.length === 0 && <div className="card empty">{q ? 'مفيش نتايج' : 'مفيش خدمات في القسم ده لسه'}</div>}
+          {list.map((s) => (
+            <ServiceCard key={s.id} s={s} tree={tree} showPath={!current || s.category_id !== current.id} manage={manage} busy={act.busy}
+              onEdit={() => setModal({ kind: 'service', s })}
+              onToggle={() => void act.run(async () => { await patch(`/admin/catalog/services/${s.id}`, { status: s.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }); reload(); })}
+              onRoute={(r) => setModal({ kind: 'route', s, r })} onTier={(tierId) => setModal({ kind: 'tier', s, tierId })}
+              onProduct={(p) => setModal({ kind: 'product', s, p })} onCategory={select} />
           ))}
         </div>
-      </Card>
+      </div>
 
-      <Card>
-        {list.length === 0 && <Empty>لا توجد خدمات</Empty>}
-        {list.length > 0 && (
-          <table className="table">
-            <thead><tr><th>الخدمة</th><th>الحدود والرسوم</th><th>المزودين (عمولتنا)</th><th>عمولة الوكيل</th><th>الحالة</th><th></th></tr></thead>
-            <tbody>
-              {list.map((s) => {
-                const activeRoutes = s.providers.filter((p) => p.status === 'ACTIVE');
-                return (
-                  <tr key={s.id}>
-                    <td>
-                      {s.name_ar}<br />
-                      <small className="muted"><span className="mono">{s.code}</span> • {KIND[s.kind]}{s.requires_inquiry && ' • استعلام'} • {s.category}</small>
-                    </td>
-                    <td className="small">{money(s.min_amount)} — {money(s.max_amount)}<br /><span className="muted">رسوم العميل: {money(s.customer_fee)}</span></td>
-                    <td className="small">
-                      {s.providers.length === 0 && <span className="neg">⚑ مش مربوطة بأي مزود</span>}
-                      {s.providers.map((p) => (
-                        <div key={p.id}>
-                          <span className={p.status === 'ACTIVE' ? '' : 'muted'}>{p.priority}. {p.provider}: {commission(p.commission_bp, p.commission_fixed)}</span>
-                          {p.status !== 'ACTIVE' && ' (موقوف)'}{' '}
-                          {manage && <button className="link" onClick={() => setModal({ kind: 'route', s, r: p })}>تعديل</button>}
-                        </div>
-                      ))}
-                      {manage && <button className="link" onClick={() => setModal({ kind: 'route', s })}>＋ ربط مزود</button>}
-                    </td>
-                    <td className="small">
-                      {s.tiers.map((t) => (
-                        <div key={t.tier_id}>
-                          {t.tier}: {commission(t.agent_bp, t.agent_fixed)}{' '}
-                          {manage && <button className="link" onClick={() => setModal({ kind: 'tier', s, tierId: t.tier_id })}>تعديل</button>}
-                        </div>
-                      ))}
-                      {manage && <button className="link" onClick={() => setModal({ kind: 'tier', s })}>＋ شريحة</button>}
-                    </td>
-                    <td><Badge status={s.status} />{s.status === 'ACTIVE' && activeRoutes.length === 0 && <><br /><small className="neg">مش ظاهرة للوكلاء</small></>}</td>
-                    <td className="row-actions">
-                      {manage && <>
-                        <button className="btn sm ghost" onClick={() => setModal({ kind: 'service', s })}>تعديل</button>
-                        <button className="btn sm ghost" disabled={act.busy} onClick={() => void act.run(async () => {
-                          await patch(`/admin/catalog/services/${s.id}`, { status: s.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }); reload();
-                        })}>{s.status === 'ACTIVE' ? 'إيقاف' : 'تشغيل'}</button>
-                      </>}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
-
-      {modal?.kind === 'service' && cats.data && <ServiceModal s={modal.s} categories={cats.data} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
-      {modal?.kind === 'route' && <RouteModal s={modal.s} r={modal.r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
-      {modal?.kind === 'tier' && <TierModal s={modal.s} tierId={modal.tierId} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
-      {modal?.kind === 'category' && <CategoryModal c={modal.c} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
+      {modal?.kind === 'service' && cats.data && <ServiceModal s={modal.s} categoryId={modal.categoryId} tree={tree} onClose={close} onDone={done} />}
+      {modal?.kind === 'route' && <RouteModal s={modal.s} r={modal.r} onClose={close} onDone={done} />}
+      {modal?.kind === 'tier' && <TierModal s={modal.s} tierId={modal.tierId} onClose={close} onDone={done} />}
+      {modal?.kind === 'category' && <CategoryModal c={modal.c} parentId={modal.parentId} tree={tree} onClose={close} onDone={done} />}
+      {modal?.kind === 'product' && <ProductModal s={modal.s} p={modal.p} onClose={close} onDone={done} />}
     </>
+  );
+}
+
+// ---------------------------------------------------------------- service card
+function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRoute, onTier, onProduct, onCategory }: {
+  s: Service; tree: Tree; showPath: boolean; manage: boolean; busy: boolean; onEdit: () => void; onToggle: () => void;
+  onRoute: (r?: Route) => void; onTier: (tierId?: number) => void; onProduct: (p?: Product) => void; onCategory: (id: number) => void;
+}) {
+  const activeRoutes = s.providers.filter((p) => p.status === 'ACTIVE');
+  const activeProducts = s.products.filter((p) => p.status === 'ACTIVE');
+  const prices = activeProducts.map((p) => p.price);
+  const problems = [
+    s.providers.length === 0 && 'مش مربوطة بأي مزود',
+    s.providers.length > 0 && activeRoutes.length === 0 && 'كل المزودين موقوفين',
+    s.pricing === 'PRODUCTS' && activeProducts.length === 0 && 'مفيش فئات شغالة',
+    s.tiers.length === 0 && 'مفيش عمولة وكلاء متحددة',
+  ].filter(Boolean) as string[];
+  const hidden = s.status === 'ACTIVE' && problems.slice(0, 3).length > 0 && (activeRoutes.length === 0 || (s.pricing === 'PRODUCTS' && activeProducts.length === 0));
+
+  return (
+    <article className={`card svc${s.status === 'ACTIVE' ? '' : ' off'}`}>
+      <header className="svc-head">
+        <div className="svc-title">
+          <span className={`svc-icon kind-${s.kind.toLowerCase()}`}><Icon name={s.kind === 'VOUCHER' ? 'card' : s.kind === 'BILL' ? 'book' : 'bolt'} size={18} /></span>
+          <div>
+            <h3>{s.name_ar} <Badge status={s.status} /></h3>
+            <div className="cell-sub">
+              <span className="mono">{s.code}</span> · {KIND[s.kind]} · {s.pricing === 'PRODUCTS' ? 'فئات ثابتة' : s.requires_inquiry ? 'بعد استعلام' : 'مبلغ مفتوح'}
+              {showPath && <> · {tree.path(s.category_id).map((c, i) => (
+                <span key={c.id}>{i > 0 && ' ← '}<button className="link" onClick={() => onCategory(c.id)}>{c.name_ar}</button></span>
+              ))}</>}
+            </div>
+          </div>
+        </div>
+        {manage && (
+          <div className="row-actions">
+            <button className="btn sm ghost" onClick={onEdit}><Icon name="edit" size={15} />تعديل</button>
+            <button className="btn sm ghost" disabled={busy} onClick={onToggle}>{s.status === 'ACTIVE' ? 'إيقاف' : 'تشغيل'}</button>
+          </div>
+        )}
+      </header>
+
+      {hidden && <div className="alert warn small"><Icon name="alert" /><span>الخدمة شغالة بس مش ظاهرة للوكلاء: {problems.join('، ')}</span></div>}
+      {!hidden && problems.length > 0 && <p className="svc-note"><Icon name="info" size={15} />{problems.join(' · ')}</p>}
+
+      <div className="svc-grid">
+        <div>
+          <span className="svc-label">{s.pricing === 'PRODUCTS' ? 'الأسعار' : 'حدود المبلغ'}</span>
+          {s.pricing === 'PRODUCTS'
+            ? <strong>{prices.length ? `${count(prices.length)} فئة · ${money(Math.min(...prices))} — ${money(Math.max(...prices))}` : '—'}</strong>
+            : <strong>{money(s.min_amount)} — {money(s.max_amount)}</strong>}
+          <small className="muted">رسوم على العميل: {s.customer_fee ? money(s.customer_fee) : 'مفيش'}</small>
+        </div>
+        <div>
+          <span className="svc-label">المزودين (عمولتنا)</span>
+          {s.providers.map((p) => (
+            <div key={p.id} className={`svc-line${p.status === 'ACTIVE' ? '' : ' muted'}`}>
+              <span className="prio">{p.priority}</span>{p.provider}: <strong>{commission(p.commission_bp, p.commission_fixed)}</strong>
+              {p.status !== 'ACTIVE' && ' · موقوف'}
+              {manage && <button className="link small" onClick={() => onRoute(p)}>تعديل</button>}
+            </div>
+          ))}
+          {manage && <button className="link small" onClick={() => onRoute()}>+ ربط مزود</button>}
+        </div>
+        <div>
+          <span className="svc-label">عمولة الوكيل</span>
+          {s.tiers.map((t) => (
+            <div key={t.tier_id} className="svc-line">
+              {t.tier}: <strong>{commission(t.agent_bp, t.agent_fixed)}</strong>
+              {manage && <button className="link small" onClick={() => onTier(t.tier_id)}>تعديل</button>}
+            </div>
+          ))}
+          {manage && <button className="link small" onClick={() => onTier()}>+ شريحة</button>}
+        </div>
+      </div>
+
+      {s.pricing === 'PRODUCTS' && (
+        <div className="products">
+          {s.products.map((p) => (
+            <button key={p.id} className={`product${p.status === 'ACTIVE' ? '' : ' off'}`} onClick={() => manage && onProduct(p)} disabled={!manage}
+              title={p.status === 'ACTIVE' ? undefined : 'موقوفة'}>
+              <span className="product-price">{money(p.price)}</span>
+              <span className="product-name">{p.name_ar}</span>
+              {p.description_ar && <small className="muted">{p.description_ar}</small>}
+              <small className="product-meta"><span className="mono">{p.code}</span>{p.sold30d > 0 && <> · {count(p.sold30d)} مبيعة/30 يوم</>}{p.status !== 'ACTIVE' && ' · موقوفة'}</small>
+            </button>
+          ))}
+          {manage && <button className="product add" onClick={() => onProduct()}><Icon name="plus" size={18} /><span>فئة جديدة</span></button>}
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -122,11 +258,22 @@ const REGEX_PRESETS: [string, string][] = [
   ['موبايل وي', '^015[0-9]{8}$'], ['أي موبايل مصري', '^01[0125][0-9]{8}$'], ['تليفون أرضي', '^0[2-9][0-9]{7,8}$'], ['رقم حساب 8-16', '^[0-9]{8,16}$'],
 ];
 
-function ServiceModal({ s, categories, onClose, onDone }: { s?: Service; categories: Category[]; onClose: () => void; onDone: () => void }) {
+function CategorySelect({ tree, value, onChange, exclude }: { tree: Tree; value: string; onChange: (v: string) => void; exclude?: number[] }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      {tree.ordered.filter(({ c }) => !exclude?.includes(c.id)).map(({ c, depth }) => (
+        <option key={c.id} value={c.id}>{'— '.repeat(depth - 1)}{c.name_ar}{c.is_active ? '' : ' (مخفي)'}</option>
+      ))}
+    </select>
+  );
+}
+
+function ServiceModal({ s, categoryId, tree, onClose, onDone }: { s?: Service; categoryId?: number; tree: Tree; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState({
-    code: s?.code ?? '', categoryId: String(s?.category_id ?? categories[0]?.id ?? ''), nameAr: s?.name_ar ?? '', nameEn: s?.name_en ?? '',
-    kind: s?.kind ?? 'TOPUP', requiresInquiry: s?.requires_inquiry ?? false, inputLabelAr: s?.input_label_ar ?? 'رقم الموبايل',
-    inputRegex: s?.input_regex ?? '^01[0125][0-9]{8}$', min: s ? egpText(s.min_amount) : '5', max: s ? egpText(s.max_amount) : '1000',
+    code: s?.code ?? '', categoryId: String(s?.category_id ?? categoryId ?? tree.ordered[0]?.c.id ?? ''), nameAr: s?.name_ar ?? '', nameEn: s?.name_en ?? '',
+    descriptionAr: s?.description_ar ?? '', kind: s?.kind ?? 'TOPUP', pricing: s?.pricing ?? 'RANGE', requiresInquiry: s?.requires_inquiry ?? false,
+    inputLabelAr: s?.input_label_ar ?? 'رقم الموبايل', inputRegex: s?.input_regex ?? '^01[0125][0-9]{8}$',
+    min: s && s.pricing === 'RANGE' ? egpText(s.min_amount) : '5', max: s && s.pricing === 'RANGE' ? egpText(s.max_amount) : '1000',
     fee: s ? egpText(s.customer_fee) : '0', sortOrder: String(s?.sort_order ?? 100),
   });
   const [sample, setSample] = useState('');
@@ -134,20 +281,22 @@ function ServiceModal({ s, categories, onClose, onDone }: { s?: Service; categor
   const { busy, error, run, setError } = useAction();
   let sampleOk: boolean | null = null;
   try { sampleOk = sample ? new RegExp(f.inputRegex).test(sample) : null; } catch { sampleOk = false; }
+  const products = f.pricing === 'PRODUCTS';
 
   return (
     <Modal title={s ? `تعديل ${s.name_ar}` : 'خدمة جديدة'} onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
         const min = toPiasters(f.min), max = toPiasters(f.max), fee = toPiasters(f.fee || '0');
-        if (![min, max, fee].every(Number.isFinite)) return setError(new Error('مبالغ غير صحيحة'));
+        if (!Number.isFinite(fee) || (!products && ![min, max].every(Number.isFinite))) return setError(new Error('مبالغ غير صحيحة'));
         const body = {
-          categoryId: Number(f.categoryId), nameAr: f.nameAr.trim(), nameEn: f.nameEn.trim(), requiresInquiry: f.requiresInquiry,
-          inputLabelAr: f.inputLabelAr.trim(), inputRegex: f.inputRegex.trim(), minAmount: min, maxAmount: max, customerFee: fee, sortOrder: Number(f.sortOrder),
+          categoryId: Number(f.categoryId), nameAr: f.nameAr.trim(), nameEn: f.nameEn.trim(), requiresInquiry: products ? false : f.requiresInquiry,
+          inputLabelAr: f.inputLabelAr.trim(), inputRegex: f.inputRegex.trim(), customerFee: fee, sortOrder: Number(f.sortOrder),
+          ...(products ? {} : { minAmount: min, maxAmount: max }),
         };
         void run(async () => {
-          if (s) await patch(`/admin/catalog/services/${s.id}`, body);
-          else await post('/admin/catalog/services', { ...body, code: f.code.trim().toUpperCase(), kind: f.kind });
+          if (s) await patch(`/admin/catalog/services/${s.id}`, { ...body, pricing: f.pricing, descriptionAr: f.descriptionAr.trim() || null });
+          else await post('/admin/catalog/services', { ...body, code: f.code.trim().toUpperCase(), kind: f.kind, pricing: f.pricing, descriptionAr: f.descriptionAr.trim() || undefined });
           onDone();
         });
       }}>
@@ -155,17 +304,34 @@ function ServiceModal({ s, categories, onClose, onDone }: { s?: Service; categor
           {!s && <Field label="الكود" hint="إنجليزي كبير وأرقام و _ — مش هيتغير بعد كده"><input dir="ltr" required value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>}
           {!s && (
             <Field label="النوع">
-              <select value={f.kind} onChange={set('kind')}>{Object.entries(KIND).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              <select value={f.kind} onChange={(e) => {
+                const kind = e.target.value as Service['kind'];
+                setF({ ...f, kind, pricing: kind === 'VOUCHER' ? 'PRODUCTS' : kind === 'BILL' ? 'RANGE' : f.pricing, requiresInquiry: kind === 'BILL' });
+              }}>{Object.entries(KIND).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
             </Field>
           )}
           <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} /></Field>
-          <Field label="القسم">
-            <select value={f.categoryId} onChange={set('categoryId')}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name_ar}</option>)}</select>
-          </Field>
+          <Field label="القسم"><CategorySelect tree={tree} value={f.categoryId} onChange={(v) => setF({ ...f, categoryId: v })} /></Field>
           <Field label="الترتيب"><input dir="ltr" inputMode="numeric" value={f.sortOrder} onChange={set('sortOrder')} /></Field>
-          <Field label="أقل مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.min} onChange={set('min')} /></Field>
-          <Field label="أكبر مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.max} onChange={set('max')} /></Field>
+          <div className="span-2"><Field label="وصف قصير (اختياري)" hint="بيظهر للوكيل تحت اسم الخدمة"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
+        </div>
+
+        <fieldset className="choices">
+          <legend>طريقة التسعير</legend>
+          <label className="choice">
+            <input type="radio" name="pricing" checked={!products} disabled={f.kind === 'VOUCHER'} onChange={() => setF({ ...f, pricing: 'RANGE' })} />
+            <span><strong>مبلغ مفتوح</strong><small>الوكيل بيكتب المبلغ بين حدين (شحن رصيد، فواتير)</small></span>
+          </label>
+          <label className="choice">
+            <input type="radio" name="pricing" checked={products} disabled={f.kind === 'BILL'} onChange={() => setF({ ...f, pricing: 'PRODUCTS', requiresInquiry: false })} />
+            <span><strong>فئات ثابتة</strong><small>الوكيل بيختار من قايمة (كارت 10/25/50، باقة شهرية…)</small></span>
+          </label>
+        </fieldset>
+
+        <div className="form-grid">
+          {!products && <Field label="أقل مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.min} onChange={set('min')} /></Field>}
+          {!products && <Field label="أكبر مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.max} onChange={set('max')} /></Field>}
           <Field label="رسوم على العميل (ج)"><input dir="ltr" inputMode="decimal" value={f.fee} onChange={set('fee')} /></Field>
           <Field label="عنوان خانة الإدخال"><input required value={f.inputLabelAr} onChange={set('inputLabelAr')} /></Field>
           <div className="span-2">
@@ -175,16 +341,82 @@ function ServiceModal({ s, categories, onClose, onDone }: { s?: Service; categor
             <div className="chips" style={{ marginBottom: 12 }}>
               {REGEX_PRESETS.map(([l, r]) => <button type="button" key={r} className="chip link" onClick={() => setF({ ...f, inputRegex: r })}>{l}</button>)}
             </div>
-            <Field label="جرّب رقم">
-              <input dir="ltr" value={sample} onChange={(e) => setSample(e.target.value)} placeholder="01012345678" />
-            </Field>
-            {sampleOk !== null && <p className={sampleOk ? 'pos small' : 'neg small'}>{sampleOk ? '✓ الرقم مقبول' : '✕ الرقم مش مطابق للصيغة'}</p>}
+            <Field label="جرّب رقم"><input dir="ltr" value={sample} onChange={(e) => setSample(e.target.value)} placeholder="01012345678" /></Field>
+            {sampleOk !== null && <p className={sampleOk ? 'pos small' : 'neg small'}>{sampleOk ? 'الرقم مقبول' : 'الرقم مش مطابق للصيغة'}</p>}
           </div>
         </div>
-        <label className="check"><input type="checkbox" checked={f.requiresInquiry} onChange={(e) => setF({ ...f, requiresInquiry: e.target.checked })} /> لازم استعلام قبل الدفع (للفواتير)</label>
-        {!s && <p className="muted small">الخدمة الجديدة بتبدأ موقوفة — اربطها بمزود وحدد عمولات الشرائح وبعدين شغّلها.</p>}
+        {!products && <label className="check"><input type="checkbox" checked={f.requiresInquiry} onChange={(e) => setF({ ...f, requiresInquiry: e.target.checked })} /> لازم استعلام قبل الدفع (للفواتير)</label>}
+        {!s && <p className="muted small">الخدمة الجديدة بتبدأ موقوفة — اربطها بمزود وحدد عمولات الشرائح{products ? ' وضيف الفئات' : ''} وبعدين شغّلها.</p>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>{s ? 'حفظ' : 'إضافة'}</button>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- products
+function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({
+    code: p?.code ?? '', nameAr: p?.name_ar ?? '', nameEn: p?.name_en ?? '', descriptionAr: p?.description_ar ?? '',
+    price: p ? egpText(p.price) : '', sortOrder: String(p?.sort_order ?? (s.products.length + 1) * 10), active: p ? p.status === 'ACTIVE' : true,
+  });
+  const [codes, setCodes] = useState<Record<number, string>>(() => Object.fromEntries((p?.providerCodes ?? []).map((c) => [c.providerId, c.code])));
+  const { busy, error, run, setError } = useAction();
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const tier = s.tiers[0];
+  const price = toPiasters(f.price || '0');
+  const route = s.providers.find((r) => r.status === 'ACTIVE');
+  const sortField = <Field label="الترتيب" hint="الأصغر بيظهر الأول"><input dir="ltr" inputMode="numeric" value={f.sortOrder} onChange={set('sortOrder')} /></Field>;
+
+  return (
+    <Modal title={p ? `فئة ${p.name_ar} — ${s.name_ar}` : `فئة جديدة — ${s.name_ar}`} onClose={onClose}>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        if (!Number.isFinite(price) || price <= 0) return setError(new Error('السعر غير صحيح'));
+        void run(async () => {
+          const body = { nameAr: f.nameAr.trim(), nameEn: f.nameEn.trim(), price, sortOrder: Number(f.sortOrder) };
+          let id = p?.id;
+          if (p) await patch(`/admin/catalog/products/${p.id}`, { ...body, descriptionAr: f.descriptionAr.trim() || null, status: f.active ? 'ACTIVE' : 'DISABLED' });
+          else id = (await post<{ id: number }>(`/admin/catalog/services/${s.id}/products`, { ...body, code: f.code.trim().toUpperCase(), descriptionAr: f.descriptionAr.trim() || undefined })).id;
+          for (const r of s.providers) {
+            const before = p?.providerCodes.find((c) => c.providerId === r.provider_id)?.code ?? '';
+            const now = (codes[r.provider_id] ?? '').trim();
+            if (now !== before) await put(`/admin/catalog/products/${id}/provider-code`, { providerId: r.provider_id, code: now || null });
+          }
+          onDone();
+        });
+      }}>
+        <div className="form-grid">
+          {!p && <Field label="كود الفئة" hint="مثلًا VF_25 — مش هيتغير"><input dir="ltr" required value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>}
+          <Field label="السعر (ج)" hint="اللي بيتخصم من محفظة الوكيل"><input dir="ltr" inputMode="decimal" required value={f.price} onChange={set('price')} /></Field>
+          {p && sortField}
+          <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} placeholder="كارت 25 ج" /></Field>
+          <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} placeholder="25 EGP card" /></Field>
+          <div className="span-2"><Field label="تفاصيل (اختياري)" hint="مثلًا: 4 جيجا • صلاحية 30 يوم"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
+          {!p && sortField}
+        </div>
+        {price > 0 && route && (
+          <p className="muted small">
+            على السعر ده: عمولتنا من {route.provider} {money(Math.floor(price * route.commission_bp / 10_000) + route.commission_fixed)}
+            {tier && <> · عمولة الوكيل ({tier.tier}) {money(Math.floor(price * tier.agent_bp / 10_000) + tier.agent_fixed)}</>}
+          </p>
+        )}
+        {s.providers.length > 0 && (
+          <fieldset className="choices">
+            <legend>كود الفئة عند كل مزود</legend>
+            <p className="muted small">سيبه فاضي لو المزود بيستخدم نفس كودنا.</p>
+            <div className="form-grid">
+              {s.providers.map((r) => (
+                <Field key={r.provider_id} label={r.provider}>
+                  <input dir="ltr" value={codes[r.provider_id] ?? ''} placeholder={f.code || p?.code} onChange={(e) => setCodes({ ...codes, [r.provider_id]: e.target.value })} />
+                </Field>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {p && <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> الفئة متاحة للبيع</label>}
+        <ErrorBox error={error} />
+        <button className="btn primary" disabled={busy}>{p ? 'حفظ' : 'إضافة الفئة'}</button>
       </form>
     </Modal>
   );
@@ -273,33 +505,48 @@ function TierModal({ s, tierId, onClose, onDone }: { s: Service; tierId?: number
 }
 
 // ---------------------------------------------------------------- categories
-function CategoryModal({ c, onClose, onDone }: { c?: Category; onClose: () => void; onDone: () => void }) {
+function CategoryModal({ c, parentId, tree, onClose, onDone }: { c?: Category; parentId?: number | null; tree: Tree; onClose: () => void; onDone: () => void }) {
   const [code, setCode] = useState(c?.code ?? '');
+  const [parent, setParent] = useState(String(c ? c.parent_id ?? '' : parentId ?? ''));
   const [nameAr, setNameAr] = useState(c?.name_ar ?? '');
   const [nameEn, setNameEn] = useState(c?.name_en ?? '');
+  const [desc, setDesc] = useState(c?.description_ar ?? '');
   const [icon, setIcon] = useState(c?.icon ?? '');
   const [sortOrder, setSortOrder] = useState(String(c?.sort_order ?? 100));
   const [active, setActive] = useState(c?.is_active ?? true);
   const { busy, error, run } = useAction();
+  // الأب المسموح: مش القسم نفسه ولا أولاده، والعمق بعد النقل ≤ 3
+  const ownHeight = c ? tree.height(c.id) : 1;
+  const blocked = c ? [c.id, ...tree.descendants(c.id)] : [];
+  const parents = tree.ordered.filter(({ c: x, depth }) => !blocked.includes(x.id) && depth + ownHeight <= MAX_DEPTH);
+  const parentPath = parent ? tree.path(Number(parent)).map((x) => x.name_ar).join(' ← ') : '';
+
   return (
-    <Modal title={c ? `تعديل قسم ${c.name_ar}` : 'قسم جديد'} onClose={onClose}>
+    <Modal title={c ? `تعديل قسم ${c.name_ar}` : parentId ? 'قسم فرعي جديد' : 'قسم رئيسي جديد'} onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
-          const body = { nameAr: nameAr.trim(), nameEn: nameEn.trim(), sortOrder: Number(sortOrder) };
-          if (c) await patch(`/admin/catalog/categories/${c.id}`, { ...body, icon: icon.trim() || null, isActive: active });
-          else await post('/admin/catalog/categories', { ...body, code: code.trim().toUpperCase(), icon: icon.trim() || undefined });
+          const body = { nameAr: nameAr.trim(), nameEn: nameEn.trim(), sortOrder: Number(sortOrder), parentId: parent ? Number(parent) : null };
+          if (c) await patch(`/admin/catalog/categories/${c.id}`, { ...body, icon: icon.trim() || null, descriptionAr: desc.trim() || null, isActive: active });
+          else await post('/admin/catalog/categories', { ...body, code: code.trim().toUpperCase(), icon: icon.trim() || undefined, descriptionAr: desc.trim() || undefined });
           onDone();
         });
       }}>
-        {!c && <Field label="الكود"><input dir="ltr" required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} /></Field>}
         <div className="form-grid">
+          {!c && <Field label="الكود" hint="مش هيتغير بعد كده"><input dir="ltr" required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} /></Field>}
+          <Field label="جوه قسم" hint={parentPath ? `المسار: ${parentPath} ← ${nameAr || 'القسم ده'}` : 'قسم رئيسي في أول الكتالوج'}>
+            <select value={parent} onChange={(e) => setParent(e.target.value)}>
+              <option value="">— قسم رئيسي —</option>
+              {parents.map(({ c: x, depth }) => <option key={x.id} value={x.id}>{'— '.repeat(depth - 1)}{x.name_ar}</option>)}
+            </select>
+          </Field>
           <Field label="الاسم بالعربي"><input required value={nameAr} onChange={(e) => setNameAr(e.target.value)} /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={nameEn} onChange={(e) => setNameEn(e.target.value)} /></Field>
-          <Field label="الأيقونة" hint="اسم أيقونة في التطبيق، مثلاً phone أو bolt"><input dir="ltr" value={icon} onChange={(e) => setIcon(e.target.value.toLowerCase())} /></Field>
+          <div className="span-2"><Field label="وصف قصير (اختياري)"><input value={desc} maxLength={255} onChange={(e) => setDesc(e.target.value)} /></Field></div>
+          <Field label="الأيقونة" hint="اسم أيقونة في التطبيق، مثلًا phone أو card"><input dir="ltr" value={icon} onChange={(e) => setIcon(e.target.value.toLowerCase())} /></Field>
           <Field label="الترتيب"><input dir="ltr" inputMode="numeric" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} /></Field>
         </div>
-        {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للوكلاء</label>}
+        {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للوكلاء (إخفاؤه بيخفي كل اللي جواه)</label>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>حفظ</button>
       </form>

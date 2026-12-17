@@ -16,11 +16,15 @@ import { AgentCredentialsService } from '../auth/agent-credentials.service';
 import { agentWalletCode, LedgerService, providerFloatCode, SYS } from '../ledger/ledger.service';
 import { withTimeout, type PayResult } from '../providers/adapters/provider-adapter';
 import { ProvidersService } from '../providers/providers.service';
+import { RiskBlockedError, RiskService, type RiskInput } from '../risk/risk.service';
 
 export interface PayInput {
   serviceCode: string;
   billingAccount: string;
-  amount: number;
+  /** للمبلغ المفتوح والفواتير. في خدمات الفئات الثابتة اختياري (لو اتبعت لازم يساوي سعر الفئة) */
+  amount?: number;
+  /** كود الفئة (كارت/باقة) — مطلوب في خدمات الفئات الثابتة بس */
+  productCode?: string;
   pin: string;
   inquiryToken?: string;
 }
@@ -54,6 +58,7 @@ export class PaymentsService {
     private readonly crypto: CryptoService,
     private readonly creds: AgentCredentialsService,
     private readonly audit: AuditService,
+    private readonly risk: RiskService,
   ) {}
 
   // ================================================================ inquiry
@@ -100,7 +105,28 @@ export class PaymentsService {
     const service = await this.loadService(input.serviceCode);
     this.validateAccount(service, input.billingAccount);
 
-    const requestHash = this.crypto.sha256(`${service.id}|${input.billingAccount}|${input.amount}`);
+    // ---------- الفئة والمبلغ
+    let product: { id: number; code: string; price: number } | null = null;
+    if (service.pricing === 'PRODUCTS') {
+      if (!input.productCode) throw Errors.badRequest('PRODUCT_REQUIRED', 'اختار الفئة الأول');
+      const p = await this.database.db.selectFrom('service_products').select(['id', 'code', 'price', 'status'])
+        .where('service_id', '=', service.id).where('code', '=', input.productCode).executeTakeFirst();
+      if (!p || p.status !== 'ACTIVE') throw Errors.notFound('PRODUCT');
+      product = { id: p.id, code: p.code, price: Number(p.price) };
+      if (input.amount != null && input.amount !== product.price) {
+        throw Errors.badRequest('AMOUNT_MISMATCH', 'المبلغ لازم يساوي سعر الفئة', { price: product.price });
+      }
+    } else if (input.productCode) {
+      throw Errors.badRequest('PRODUCT_NOT_SUPPORTED', 'الخدمة دي بمبلغ مفتوح ومفيهاش فئات');
+    } else if (input.amount == null) {
+      throw Errors.badRequest('AMOUNT_REQUIRED', 'اكتب المبلغ');
+    }
+    const amount = product ? product.price : input.amount!;
+
+    // الصيغة القديمة للهاش من غير فئة — عشان مفاتيح العمليات القديمة تفضل صالحة
+    const requestHash = this.crypto.sha256(product
+      ? `${service.id}|${input.billingAccount}|${amount}|${product.code}`
+      : `${service.id}|${input.billingAccount}|${amount}`);
     const existing = await this.findByIdempotency(agent.id, idempotencyKey);
     if (existing) {
       if (!existing.request_hash.equals(requestHash)) {
@@ -114,17 +140,17 @@ export class PaymentsService {
     let inquiryRef: string | null = null;
     if (service.requires_inquiry) {
       const inq = this.verifyInquiryToken(input.inquiryToken, agent.id, service.id, input.billingAccount);
-      if (inq.amt !== input.amount) throw Errors.badRequest('AMOUNT_MISMATCH', 'المبلغ لازم يساوي المبلغ المستحق');
+      if (inq.amt !== amount) throw Errors.badRequest('AMOUNT_MISMATCH', 'المبلغ لازم يساوي المبلغ المستحق');
       forcedProviderId = inq.pid;
       inquiryRef = inq.ref;
-    } else if (input.amount < Number(service.min_amount) || input.amount > Number(service.max_amount)) {
+    } else if (!product && (amount < Number(service.min_amount) || amount > Number(service.max_amount))) {
       throw Errors.badRequest('AMOUNT_OUT_OF_RANGE', 'المبلغ خارج الحدود المسموحة', {
         min: Number(service.min_amount), max: Number(service.max_amount),
       });
     }
 
     const fee = Number(service.customer_fee);
-    const candidates = await this.providers.route(service.id, input.amount);
+    const candidates = await this.providers.route(service.id, amount);
     const route = forcedProviderId ? candidates.find((c) => c.providerId === forcedProviderId) : candidates[0];
     if (!route) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا، حاول بعد شوية');
 
@@ -135,17 +161,30 @@ export class PaymentsService {
       .where('a.id', '=', agent.id)
       .where('tc.service_id', '=', service.id)
       .executeTakeFirst();
-    const providerCommission = commissionOf(input.amount, route.commissionBp, route.commissionFixed);
+    const providerCommission = commissionOf(amount, route.commissionBp, route.commissionFixed);
     const agentCommission = tierCommission
-      ? commissionOf(input.amount, tierCommission.agent_bp, Number(tierCommission.agent_fixed))
+      ? commissionOf(amount, tierCommission.agent_bp, Number(tierCommission.agent_fixed))
       : 0;
-    if (agentCommission > providerCommission || providerCommission >= input.amount) {
+    if (agentCommission > providerCommission || providerCommission >= amount) {
       // خطأ إعدادات: الشركة هتخسر في كل عملية — نوقف بدل ما نخسر
       this.log.error({ serviceId: service.id, providerId: route.providerId }, 'Agent commission exceeds provider commission');
       throw new AppError(503, 'SERVICE_MISCONFIGURED', 'الخدمة غير متاحة حاليًا');
     }
 
-    // ---------- الخطوة 1: حجز المبلغ من محفظة الوكيل (transaction واحدة)
+    // كود الفئة عند المزود (لو مسجّل مختلف عن كودنا)
+    let providerProductCode: string | undefined;
+    if (product) {
+      const pp = await this.database.db.selectFrom('provider_products').select('provider_product_code')
+        .where('provider_id', '=', route.providerId).where('product_id', '=', product.id).executeTakeFirst();
+      providerProductCode = pp?.provider_product_code ?? product.code;
+    }
+
+    const accountHash = this.crypto.blindIndex(input.billingAccount, 'billing_account');
+    const riskInput: RiskInput = {
+      agentId: agent.id, serviceId: service.id, accountHash, accountMasked: mask(input.billingAccount), amount,
+    };
+
+    // ---------- الخطوة 1: فحص المخاطر + حجز المبلغ من محفظة الوكيل (transaction واحدة)
     let txId: number;
     const publicRef = newPublicRef();
     try {
@@ -154,7 +193,7 @@ export class PaymentsService {
           .selectFrom('agents').select(['status', 'per_txn_limit', 'daily_limit'])
           .where('id', '=', agent.id).forUpdate().executeTakeFirstOrThrow();
         if (a.status !== 'ACTIVE') throw Errors.forbidden();
-        const total = input.amount + fee;
+        const total = amount + fee;
         if (total > Number(a.per_txn_limit)) {
           throw Errors.badRequest('LIMIT_PER_TXN', 'المبلغ أكبر من الحد المسموح للعملية الواحدة');
         }
@@ -169,6 +208,10 @@ export class PaymentsService {
           throw Errors.badRequest('LIMIT_DAILY', 'تم تجاوز الحد اليومي');
         }
 
+        // صف الوكيل مقفول هنا، فعدّادات القواعد دقيقة حتى لو جاله طلبين في نفس اللحظة
+        const verdict = await this.risk.evaluate(trx, riskInput);
+        if (verdict.block) throw new RiskBlockedError(verdict.block);
+
         const ins = await trx
           .insertInto('transactions')
           .values({
@@ -176,13 +219,14 @@ export class PaymentsService {
             agent_id: agent.id,
             device_id: agent.deviceId,
             service_id: service.id,
+            product_id: product?.id ?? null,
             provider_id: route.providerId,
             idempotency_key: idempotencyKey.toLowerCase(),
             request_hash: requestHash,
             billing_account_enc: this.crypto.encrypt(input.billingAccount, 'billing_account'),
-            billing_account_hash: this.crypto.blindIndex(input.billingAccount, 'billing_account'),
+            billing_account_hash: accountHash,
             billing_account_masked: mask(input.billingAccount),
-            amount: input.amount,
+            amount,
             customer_fee: fee,
             provider_commission: providerCommission,
             agent_commission: agentCommission,
@@ -201,9 +245,14 @@ export class PaymentsService {
           ],
         });
         await this.event(trx, id, null, 'HELD', 'AGENT', agent.id);
+        if (verdict.flags.length) await this.risk.recordFlags(trx, riskInput, id, verdict.flags);
         return id;
       });
     } catch (e) {
+      if (e instanceof RiskBlockedError) {
+        await this.risk.recordBlock(riskInput, e.hit);
+        throw e;
+      }
       if (isDuplicateKey(e)) {
         // طلبين بنفس المفتاح في نفس اللحظة: نرجع اللي اتسجل
         const dup = await this.findByIdempotency(agent.id, idempotencyKey);
@@ -219,7 +268,7 @@ export class PaymentsService {
       result = await withTimeout(route.ctx.timeoutMs, () =>
         route.adapter.pay(route.ctx, {
           publicRef, providerServiceCode: route.providerServiceCode, billingAccount: input.billingAccount,
-          amount: input.amount, inquiryRef,
+          amount, inquiryRef, productCode: providerProductCode, kind: service.kind,
         }),
       );
     } catch {
@@ -249,7 +298,8 @@ export class PaymentsService {
    *  فشل:   HOLD → محفظة الوكيل (رجوع المبلغ كامل)
    */
   async finalize(
-    txId: number, outcome: 'SUCCESS' | 'FAILED', info: { providerRef?: string; code?: string; message?: string },
+    txId: number, outcome: 'SUCCESS' | 'FAILED',
+    info: { providerRef?: string; code?: string; message?: string; receiptData?: Record<string, string> },
     actorType: ActorType, actorId: number | null, note?: string,
   ): Promise<boolean> {
     return this.database.tx(async (trx) => {
@@ -299,6 +349,9 @@ export class PaymentsService {
           provider_ref: info.providerRef ?? tx.provider_ref,
           provider_code: info.code?.slice(0, 40) ?? tx.provider_code,
           provider_message: info.message?.slice(0, 255) ?? tx.provider_message,
+          ...(outcome === 'SUCCESS' && info.receiptData && Object.keys(info.receiptData).length
+            ? { receipt_enc: this.crypto.encrypt(JSON.stringify(info.receiptData).slice(0, 1500), 'transactions.receipt') }
+            : {}),
           next_check_at: null,
           completed_at: new Date(),
         })
@@ -469,14 +522,26 @@ export class PaymentsService {
       .selectFrom('transactions as t')
       .innerJoin('services as s', 's.id', 't.service_id')
       .innerJoin('agents as a', 'a.id', 't.agent_id')
+      .leftJoin('service_products as sp', 'sp.id', 't.product_id')
       .select([
         't.public_ref', 't.status', 't.amount', 't.customer_fee', 't.agent_commission', 't.billing_account_masked',
-        't.provider_ref', 't.created_at', 't.completed_at', 's.code as service_code', 's.name_ar as service_name',
-        'a.shop_name', 'a.code as agent_code',
+        't.provider_ref', 't.created_at', 't.completed_at', 't.receipt_enc', 's.code as service_code', 's.name_ar as service_name',
+        's.kind as service_kind', 'sp.code as product_code', 'sp.name_ar as product_name', 'a.shop_name', 'a.code as agent_code',
       ])
       .where('t.id', '=', txId)
       .executeTakeFirstOrThrow();
-    return toView(t);
+    // بيانات الإيصال (الرقم السري للكارت) بتظهر للوكيل صاحب العملية بس — عشان يطبعها للعميل
+    return { ...toView(t), receipt: t.status === 'SUCCESS' ? this.readReceipt(t.receipt_enc) : null };
+  }
+
+  readReceipt(enc: Buffer | null): Record<string, string> | null {
+    if (!enc) return null;
+    try {
+      return JSON.parse(this.crypto.decrypt(enc, 'transactions.receipt')) as Record<string, string>;
+    } catch {
+      this.log.error('receipt decrypt failed');
+      return null;
+    }
   }
 }
 
@@ -484,13 +549,15 @@ export function toView(t: {
   public_ref: string; status: TxStatus; amount: number; customer_fee: number; agent_commission: number;
   billing_account_masked: string; provider_ref: string | null; created_at: Date; completed_at: Date | null;
   service_code: string; service_name: string; shop_name?: string; agent_code?: string;
+  product_code?: string | null; product_name?: string | null; service_kind?: string;
 }) {
   const pending = ['HELD', 'SENT', 'UNKNOWN', 'MANUAL_REVIEW'].includes(t.status);
   return {
     ref: t.public_ref,
     status: pending ? 'PENDING' : t.status,
     rawStatus: t.status,
-    service: { code: t.service_code, name: t.service_name },
+    service: { code: t.service_code, name: t.service_name, ...(t.service_kind ? { kind: t.service_kind } : {}) },
+    product: t.product_code ? { code: t.product_code, name: t.product_name } : null,
     account: t.billing_account_masked,
     amount: Number(t.amount),
     fee: Number(t.customer_fee),

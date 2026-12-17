@@ -12,15 +12,20 @@ import { COUNTED, PaymentsService, toView } from './payments/payments.service';
 import { sql } from 'kysely';
 import { cairoDayStartUtc } from '../common/time';
 import { TopupsService } from './topups/topups.service';
+import { DisputesService } from './disputes/disputes.service';
+import { DisputeReason } from './ops-api.controllers';
 
 const InquiryBody = z.object({ serviceCode: z.string().max(50), billingAccount: z.string().min(3).max(40) }).strict();
 const PayBody = z.object({
   serviceCode: z.string().max(50),
   billingAccount: z.string().min(3).max(40),
-  amount: z.number().int().positive().max(100_000_000),
+  // مطلوب للمبلغ المفتوح والفواتير — في الكروت والباقات السعر بييجي من الفئة
+  amount: z.number().int().positive().max(100_000_000).optional(),
+  productCode: z.string().max(50).optional(),
   pin: z.string().regex(/^[0-9]{6}$/),
   inquiryToken: z.string().max(2048).optional(),
 }).strict();
+const AgentDispute = z.object({ ref: z.string().trim().regex(/^TX[A-Za-z0-9]{14}$/), reason: DisputeReason, description: z.string().trim().min(5).max(500) }).strict();
 const TopupRequest = z.object({
   amount: z.number().int().positive().max(100_000_000),
   method: z.enum(['BANK_TRANSFER', 'INSTAPAY', 'CASH_DEPOSIT']),
@@ -37,6 +42,7 @@ export class AgentApiController {
     private readonly catalog: CatalogService,
     private readonly payments: PaymentsService,
     private readonly topups: TopupsService,
+    private readonly disputes: DisputesService,
   ) {}
 
   @Get('me')
@@ -159,6 +165,19 @@ export class AgentApiController {
   @Get('wallet/statement')
   statement(@CurrentAgent() agent: AgentPrincipal, @Query('before') before?: string) {
     return agentStatement(this.database, agent.id, before && /^[0-9]+$/.test(before) ? Number(before) : undefined);
+  }
+
+  /** شكوى على عملية ناجحة (العميل ما استلمش، رقم غلط...) */
+  @Post('disputes')
+  @Signed()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  openDispute(@Body(new ZodPipe(AgentDispute)) b: z.infer<typeof AgentDispute>, @CurrentAgent() agent: AgentPrincipal, @Meta() meta: RequestMeta) {
+    return this.disputes.open({ type: 'AGENT', id: agent.id }, b, meta);
+  }
+
+  @Get('disputes')
+  disputeList(@CurrentAgent() agent: AgentPrincipal) {
+    return this.disputes.forAgent(agent.id);
   }
 
   @Post('topup-requests')

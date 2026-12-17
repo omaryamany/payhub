@@ -13,6 +13,15 @@ export class DashboardService {
     const dayStart = cairoDayStartUtc();
     const since14 = new Date(dayStart.getTime() - 13 * 86_400_000);
 
+    const count = (q: { executeTakeFirstOrThrow: () => Promise<{ n: number | string | bigint }> }) => q.executeTakeFirstOrThrow().then((r) => Number(r.n));
+    const [disputes, riskOpen, reconOpen, pendingAdjustments, manualReviewAll] = await Promise.all([
+      count(db.selectFrom('disputes').select((eb) => eb.fn.countAll<number>().as('n')).where('status', 'in', ['OPEN', 'INVESTIGATING'])),
+      count(db.selectFrom('risk_events').select((eb) => eb.fn.countAll<number>().as('n')).where('reviewed_at', 'is', null)
+        .where('created_at', '>=', new Date(Date.now() - 7 * 86_400_000))),
+      count(db.selectFrom('reconciliation_items').select((eb) => eb.fn.countAll<number>().as('n')).where('resolved', '=', false)),
+      count(db.selectFrom('wallet_adjustments').select((eb) => eb.fn.countAll<number>().as('n')).where('status', '=', 'PENDING')),
+      count(db.selectFrom('transactions').select((eb) => eb.fn.countAll<number>().as('n')).where('status', '=', 'MANUAL_REVIEW')),
+    ]);
     const [byStatus, agents, pendingTopups, pendingFundings, providers, daily, trial, income, hold] = await Promise.all([
       db.selectFrom('transactions').select(['status'])
         .select((eb) => [eb.fn.countAll<number>().as('count'), eb.fn.coalesce(eb.fn.sum<number>('amount'), sql<number>`0`).as('volume'),
@@ -57,6 +66,8 @@ export class DashboardService {
       })),
       series: daily.rows.map((r) => ({ day: String(r.day).slice(0, 10), count: Number(r.count), volume: Number(r.volume) })),
       ledger: { ...trial, commissionIncomeTotal: income, holdBalance: hold },
+      // طوابير الشغل اللي محتاجة حد (مش بس النهارده)
+      queues: { disputes, riskOpen, reconOpen, pendingAdjustments, manualReview: manualReviewAll },
     };
   }
 }

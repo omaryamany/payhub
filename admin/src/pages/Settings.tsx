@@ -20,7 +20,7 @@ export function LedgerPage() {
       {data && (
         <>
           <div className={`alert ${data.trialBalance.balanced ? 'good' : 'bad'}`}>
-            {data.trialBalance.balanced ? '✓ ميزان المراجعة متوازن' : '⚠️ ميزان المراجعة غير متوازن!'} — مدين {money(data.trialBalance.debitTotal)} / دائن {money(data.trialBalance.creditTotal)}
+            {data.trialBalance.balanced ? '✓ ميزان المراجعة متوازن' : 'ميزان المراجعة غير متوازن!'} — مدين {money(data.trialBalance.debitTotal)} / دائن {money(data.trialBalance.creditTotal)}
           </div>
           <Card>
             <table className="table">
@@ -53,7 +53,7 @@ export function AuditPage() {
     <>
       <PageHeader title="سجل التدقيق" subtitle="كل إجراء حساس متسجل، والسجل محمي بسلسلة hash ضد التعديل"
         actions={<button className="btn" disabled={verify.busy} onClick={() => void verify.run(async () => setResult(await get('/admin/audit/verify')))}>{verify.busy ? 'جاري الفحص…' : 'فحص سلامة السجل'}</button>} />
-      {result && <div className={`alert ${result.ok ? 'good' : 'bad'}`}>{result.ok ? `✓ السجل سليم (${count(result.checked)} سطر)` : `⚠️ السجل اتعدل عند السطر رقم ${result.brokenAtId}`}</div>}
+      {result && <div className={`alert ${result.ok ? 'good' : 'bad'}`}>{result.ok ? `السجل سليم (${count(result.checked)} سطر)` : `السجل اتعدل عند السطر رقم ${result.brokenAtId}`}</div>}
       <ErrorBox error={error ?? verify.error} />
       <Card>
         <form className="filters" onSubmit={(e) => { e.preventDefault(); setApplied(action); setPage(1); }}>

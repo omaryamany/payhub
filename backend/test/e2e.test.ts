@@ -14,6 +14,7 @@ import { SmsService } from '../src/modules/sms/sms.service';
 import { PaymentsService } from '../src/modules/payments/payments.service';
 import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
 import { toCsv } from '../src/modules/reports/reports.service';
+import { parseStatement, reconcile } from '../src/modules/reconciliation/reconciliation.service';
 
 let app: INestApplication;
 let base: string;
@@ -406,6 +407,238 @@ describe('PayHub end-to-end', () => {
     expect((await api('PATCH', `/admin/catalog/categories/${cat.body.id}`, { token: maker.token, body: { isActive: false } })).status).toBe(200);
     const after = await device.get('/agent/v1/catalog');
     expect(after.body.items.some((c: { code: string }) => c.code === `CAT_${suffix}`)).toBe(false);
+  });
+
+  let voucherRef = '';
+  const balance = async () => (await device.get('/agent/v1/me')).body.balance as number;
+  /** رقم موبايل عشوائي آخره مش 7/8/9 (المزود التجريبي بيتصرف بآخر رقم) */
+  const freshPhone = () => `010${String(randomInt(1e7)).padStart(7, '0')}1`;
+
+  test('sub-catalog + fixed denominations: voucher sale returns the PIN to the selling agent only', async () => {
+    const sfx = run.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cat = (body: Record<string, unknown>) => api('POST', '/admin/catalog/categories', { token: maker.token, body });
+    const parent = await cat({ code: `CARDS_${sfx}`, nameAr: 'كروت اختبار', nameEn: 'Test cards' });
+    const child = await cat({ code: `CARDS_${sfx}_VF`, parentId: parent.body.id, nameAr: 'كروت فودافون', nameEn: 'VF cards', descriptionAr: 'كارت برقم سري' });
+    expect(child.status).toBe(201);
+    const third = await cat({ code: `CARDS_${sfx}_L3`, parentId: child.body.id, nameAr: 'مستوى تالت', nameEn: 'Level 3' });
+    expect(third.status).toBe(201);
+    expect((await cat({ code: `CARDS_${sfx}_L4`, parentId: third.body.id, nameAr: 'مستوى رابع', nameEn: 'Level 4' })).body.error.code).toBe('CATEGORY_TOO_DEEP');
+    const cycle = await api('PATCH', `/admin/catalog/categories/${parent.body.id}`, { token: maker.token, body: { parentId: third.body.id } });
+    expect(cycle.body.error.code).toBe('CATEGORY_CYCLE');
+    // نقل قسم بأولاده تحت قسم تاني لازم يحترم العمق
+    const other = await cat({ code: `OTHER_${sfx}`, nameAr: 'قسم تاني', nameEn: 'Other' });
+    expect((await api('PATCH', `/admin/catalog/categories/${parent.body.id}`, { token: maker.token, body: { parentId: other.body.id } })).body.error.code).toBe('CATEGORY_TOO_DEEP');
+
+    const base = {
+      code: `VCARD_${sfx}`, categoryId: child.body.id, nameAr: 'كارت اختبار', nameEn: 'Test card', kind: 'VOUCHER', requiresInquiry: false,
+      inputLabelAr: 'موبايل العميل', inputRegex: '^01[0125][0-9]{8}$',
+    };
+    expect((await api('POST', '/admin/catalog/services', { token: maker.token, body: { ...base, minAmount: 500, maxAmount: 10_000 } })).body.error.code).toBe('VOUCHER_NEEDS_PRODUCTS');
+    const svc = await api('POST', '/admin/catalog/services', { token: maker.token, body: { ...base, pricing: 'PRODUCTS' } });
+    expect(svc.status).toBe(201);
+    const sid = svc.body.id as number;
+    const product = (body: Record<string, unknown>) => api('POST', `/admin/catalog/services/${sid}/products`, { token: maker.token, body });
+    const p10 = await product({ code: 'C10', nameAr: 'كارت 10 ج', nameEn: '10 EGP', price: 1_000, sortOrder: 1 });
+    const p25 = await product({ code: 'C25', nameAr: 'كارت 25 ج', nameEn: '25 EGP', price: 2_500, sortOrder: 2 });
+    expect([p10.status, p25.status]).toEqual([201, 201]);
+    expect((await product({ code: 'C25', nameAr: 'مكرر', nameEn: 'dup', price: 2_500 })).body.error.code).toBe('DUPLICATE_CODE');
+    expect((await api('POST', '/admin/catalog/services/1/products', { token: maker.token, body: { code: 'X1', nameAr: 'فئة', nameEn: 'xx', price: 100 } })).body.error.code).toBe('SERVICE_NOT_PRODUCTS');
+
+    expect((await api('PUT', `/admin/catalog/services/${sid}/routes`, { token: maker.token, body: { providerId: 1, providerServiceCode: 'M-CARD', commissionBp: 300, commissionFixed: 0, priority: 10 } })).status).toBe(200);
+    expect((await api('PUT', `/admin/services/${sid}/tier-commission`, { token: maker.token, body: { tierId: 1, agentBp: 200, agentFixed: 0 } })).status).toBe(200);
+    expect((await api('PUT', `/admin/catalog/products/${p25.body.id}/provider-code`, { token: maker.token, body: { providerId: 1, code: 'MOCK-25' } })).status).toBe(200);
+    expect((await api('PUT', `/admin/catalog/products/${p25.body.id}/provider-code`, { token: maker.token, body: { providerId: 99, code: 'X' } })).body.error.code).toBe('NOT_ROUTED');
+    expect((await api('PATCH', `/admin/catalog/services/${sid}`, { token: maker.token, body: { status: 'ACTIVE' } })).status).toBe(200);
+
+    const catalog = await device.get('/agent/v1/catalog');
+    const node = catalog.body.tree.find((n: { code: string }) => n.code === `CARDS_${sfx}`);
+    expect(node.children.map((c: { code: string }) => c.code)).toEqual([`CARDS_${sfx}_VF`]); // الأقسام الفاضية مش ظاهرة
+    const card = node.children[0].services[0];
+    expect(card.pricing).toBe('PRODUCTS');
+    expect(card.products.map((p: { code: string; price: number }) => [p.code, p.price])).toEqual([['C10', 1_000], ['C25', 2_500]]);
+    expect(catalog.body.items.find((i: { code: string }) => i.code === `CARDS_${sfx}_VF`).parent).toBe(`CARDS_${sfx}`);
+
+    const pay = (body: Record<string, unknown>) => device.signed('POST', '/agent/v1/payments',
+      { serviceCode: `VCARD_${sfx}`, billingAccount: '01011112221', pin: PIN, ...body }, { 'idempotency-key': randomUUID() });
+    expect((await pay({ amount: 2_500 })).body.error.code).toBe('PRODUCT_REQUIRED');
+    expect((await pay({ productCode: 'C25', amount: 2_000 })).body.error.code).toBe('AMOUNT_MISMATCH');
+    expect((await pay({ productCode: 'NOPE' })).status).toBe(404);
+    expect((await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112221', productCode: 'C25', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() })).body.error.code).toBe('PRODUCT_NOT_SUPPORTED');
+
+    const before = await balance();
+    const r = await pay({ productCode: 'C25' });
+    expect(r.body.status).toBe('SUCCESS');
+    expect(r.body.amount).toBe(2_500);
+    expect(r.body.product).toEqual({ code: 'C25', name: 'كارت 25 ج' });
+    expect(r.body.receipt.pin).toMatch(/^[0-9]{14}$/);
+    expect(await balance()).toBe(before - 2_500 + 50); // عمولة 2%
+    voucherRef = r.body.ref;
+
+    // الرقم السري متخزن متشفر، والوكيل يقدر يرجع له تاني (إعادة طباعة)
+    const row = await db.db.selectFrom('transactions').select(['id', 'receipt_enc', 'product_id']).where('public_ref', '=', r.body.ref).executeTakeFirstOrThrow();
+    expect(row.receipt_enc!.toString('latin1')).not.toContain(r.body.receipt.pin);
+    expect(row.product_id).toBe(p25.body.id);
+    expect((await device.get(`/agent/v1/payments/${r.body.ref}`)).body.receipt.pin).toBe(r.body.receipt.pin);
+    // الموظف بيشوفه مخفي
+    const adm = await api('GET', `/admin/transactions/${row.id}`, { token: maker.token });
+    expect(adm.body.product).toBe('كارت 25 ج');
+    expect(adm.body.receipt.pin).not.toBe(r.body.receipt.pin);
+    expect(adm.body.receipt.pin.endsWith(r.body.receipt.pin.slice(-4))).toBe(true);
+    expect(JSON.stringify(adm.body)).not.toContain(r.body.receipt.pin);
+
+    // فئة موقوفة = مش ظاهرة ومش قابلة للبيع، ولو كل الفئات وقفت الخدمة تختفي
+    await api('PATCH', `/admin/catalog/products/${p10.body.id}`, { token: maker.token, body: { status: 'DISABLED' } });
+    expect((await pay({ productCode: 'C10' })).status).toBe(404);
+    await api('PATCH', `/admin/catalog/products/${p25.body.id}`, { token: maker.token, body: { status: 'DISABLED' } });
+    const hidden = await device.get('/agent/v1/catalog');
+    expect(hidden.body.tree.some((n: { code: string }) => n.code === `CARDS_${sfx}`)).toBe(false);
+  });
+
+  test('risk controls: blocklist, duplicates and flags are checked before any money moves', async () => {
+    const acc = freshPhone();
+    const bl = await api('POST', '/admin/risk/blocklist', { token: maker.token, body: { account: acc, reason: 'رقم مبلغ عنه في احتيال' } });
+    expect(bl.status).toBe(201);
+    expect((await api('POST', '/admin/risk/blocklist', { token: maker.token, body: { account: acc, reason: 'مرة تانية للتجربة' } })).body.error.code).toBe('ALREADY_BLOCKED');
+
+    const pay = (account: string, amount: number) => device.signed('POST', '/agent/v1/payments',
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: account, amount, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const before = await balance();
+    const blocked = await pay(acc, 1_000);
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.code).toBe('RISK_BLOCKED');
+    expect(await balance()).toBe(before);
+    const ev = await api('GET', '/admin/risk/events?status=OPEN&action=BLOCK', { token: maker.token });
+    const mine = ev.body.items.find((e: { agent_id: number; rule_code: string }) => e.agent_id === agentId && e.rule_code === 'BLOCKLIST');
+    expect(mine.account_masked).toBe(`${acc.slice(0, 3)}*****${acc.slice(-3)}`);
+    expect(JSON.stringify(ev.body)).not.toContain(acc);
+
+    expect((await api('POST', `/admin/risk/blocklist/${bl.body.id}/remove`, { token: maker.token, body: { reason: 'اتأكدنا إن الرقم سليم' } })).status).toBe(204);
+    expect((await pay(acc, 1_000)).body.status).toBe('SUCCESS');
+    // نفس الرقم ونفس المبلغ تاني على طول = تكرار غالبًا بالغلط
+    const dup = await pay(acc, 1_000);
+    expect(dup.body.error.code).toBe('RISK_BLOCKED');
+    expect(dup.body.error.message).toContain('استنى');
+    expect((await pay(acc, 1_500)).body.status).toBe('SUCCESS');
+
+    // قاعدة تنبيه: العملية بتعدي وبتتسجل للمراجعة مربوطة بالعملية
+    const rules = await api('GET', '/admin/risk/rules', { token: maker.token });
+    const large = rules.body.find((x: { code: string }) => x.code === 'LARGE_AMOUNT');
+    const original = large.max_amount;
+    expect((await api('PATCH', `/admin/risk/rules/${large.id}`, { token: maker.token, body: { maxAmount: null } })).body.error.code).toBe('INVALID_RULE');
+    try {
+      expect((await api('PATCH', `/admin/risk/rules/${large.id}`, { token: maker.token, body: { maxAmount: 1_800 } })).status).toBe(200);
+      const flagged = await pay(freshPhone(), 2_000);
+      expect(flagged.body.status).toBe('SUCCESS');
+      const flags = await api('GET', '/admin/risk/events?status=OPEN&action=FLAG', { token: maker.token });
+      const f = flags.body.items.find((e: { public_ref: string }) => e.public_ref === flagged.body.ref);
+      expect(f.rule_code).toBe('LARGE_AMOUNT');
+      expect((await api('POST', `/admin/risk/events/${f.id}/review`, { token: maker.token, body: { note: 'عميل معروف للمحل' } })).status).toBe(204);
+      expect((await api('POST', `/admin/risk/events/${f.id}/review`, { token: maker.token, body: { note: 'مرة تانية' } })).body.error.code).toBe('ALREADY_REVIEWED');
+    } finally {
+      await api('PATCH', `/admin/risk/rules/${large.id}`, { token: maker.token, body: { maxAmount: original } });
+    }
+
+    const support = await adminSession('SUPPORT');
+    expect((await api('GET', '/admin/risk/rules', { token: support.token })).status).toBe(403);
+    expect((await api('PATCH', `/admin/risk/rules/${large.id}`, { token: checker.token, body: { isActive: false } })).status).toBe(403);
+  });
+
+  test('disputes: agent complaint, refund through maker-checker, dispute closes itself', async () => {
+    const failed = (await device.get('/agent/v1/payments?status=FAILED')).body.items[0].ref;
+    const open = (ref: string, description = 'العميل بيقول الكارت مش شغال') =>
+      device.signed('POST', '/agent/v1/disputes', { ref, reason: 'NOT_RECEIVED', description });
+    expect((await open(failed)).body.error.code).toBe('DISPUTE_NOT_ALLOWED');
+    expect((await open('TXAAAAAAAAAAAAAA')).status).toBe(404);
+    const d = await open(voucherRef);
+    expect(d.status).toBe(201);
+    expect((await open(voucherRef)).body.error.code).toBe('DISPUTE_EXISTS');
+    expect((await device.get('/agent/v1/disputes')).body.items[0]).toMatchObject({ ref: voucherRef, status: 'IN_PROGRESS' });
+
+    const id = d.body.id as number;
+    expect((await api('POST', `/admin/disputes/${id}/take`, { token: checker.token })).status).toBe(403); // المالية تشوف بس
+    expect((await api('POST', `/admin/disputes/${id}/take`, { token: maker.token })).status).toBe(204);
+    expect((await api('POST', `/admin/disputes/${id}/notes`, { token: maker.token, body: { note: 'كلمت المزود، الكارت اتشحن قبل كده' } })).status).toBe(204);
+    expect((await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'REFUND', note: 'رد قيمة الكارت', amount: 999_999 } })).body.error.code).toBe('INVALID_AMOUNT');
+
+    const before = await balance();
+    const ref = await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'REFUND', note: 'رد قيمة الكارت للوكيل', amount: 2_500 } });
+    expect(ref.body.status).toBe('REFUND_PENDING');
+    expect((await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'NO_ACTION', note: 'محاولة تانية' } })).body.error.code).toBe('DISPUTE_CLOSED');
+    expect(await balance()).toBe(before); // لسه مستني موافقة
+    expect((await api('POST', `/admin/adjustments/${ref.body.adjustmentId}/approve`, { token: maker.token, body: {} })).body.error.code).toBe('MAKER_CHECKER');
+    expect((await api('POST', `/admin/adjustments/${ref.body.adjustmentId}/approve`, { token: checker.token, body: {} })).body.status).toBe('APPROVED');
+    expect(await balance()).toBe(before + 2_500);
+
+    const detail = await api('GET', `/admin/disputes/${id}`, { token: checker.token });
+    expect(detail.body).toMatchObject({ status: 'RESOLVED', outcome: 'REFUND', adjustment_status: 'APPROVED' });
+    expect(detail.body.events.map((e: { action: string }) => e.action)).toEqual(['OPENED', 'ASSIGNED', 'NOTE', 'REFUND_REQUESTED', 'REFUND_APPROVED']);
+    expect((await device.get('/agent/v1/disputes')).body.items[0]).toMatchObject({ status: 'RESOLVED', refunded: true });
+    // بعد القفل ينفع شكوى جديدة على نفس العملية (لو ظهرت مشكلة تانية)
+    expect((await open(voucherRef, 'مشكلة جديدة بعد ما اتقفلت')).status).toBe(201);
+  });
+
+  test('reconciliation: provider statement against our transactions', async () => {
+    // المقارنة نفسها
+    const ours = [
+      { id: 1, public_ref: 'TXA', provider_ref: 'P1', amount: 1000, status: 'SUCCESS' as const },
+      { id: 2, public_ref: 'TXB', provider_ref: 'P2', amount: 2000, status: 'SUCCESS' as const },
+      { id: 3, public_ref: 'TXC', provider_ref: null, amount: 3000, status: 'FAILED' as const },
+      { id: 4, public_ref: 'TXD', provider_ref: 'P4', amount: 4000, status: 'SUCCESS' as const },
+      { id: 5, public_ref: 'TXE', provider_ref: 'P5', amount: 5000, status: 'SUCCESS' as const },
+    ];
+    const res = reconcile(ours, [
+      { reference: 'TXA', providerRef: 'P1', amount: 1000, status: 'SUCCESS' },  // مطابقة
+      { reference: null, providerRef: 'P2', amount: 2500, status: 'SUCCESS' },   // مبلغ مختلف (بمرجع المزود)
+      { reference: 'TXC', providerRef: 'P3', amount: 3000, status: 'SUCCESS' },  // عندنا فاشلة
+      { reference: 'TXZ', providerRef: 'P9', amount: 900, status: 'SUCCESS' },   // مش عندنا
+      { reference: 'TXE', providerRef: 'P5', amount: 5000, status: 'FAILED' },   // عندنا ناجحة
+    ]);
+    expect(res.items.map((i) => [i.public_ref, i.issue])).toEqual([
+      ['TXB', 'AMOUNT_MISMATCH'], ['TXC', 'STATUS_MISMATCH'], ['TXZ', 'MISSING_AT_US'], ['TXE', 'STATUS_MISMATCH'], ['TXD', 'MISSING_AT_PROVIDER'],
+    ]);
+    expect(res.matched).toBe(1);
+    expect([res.ourCount, res.ourTotal, res.providerCount, res.providerTotal]).toEqual([4, 12_000, 4, 7_400]);
+    expect(() => parseStatement('ref,value\nTXA,1')).toThrow();
+    const badRow = (() => { try { parseStatement('reference,amount,status\nTXA,10.5.5,SUCCESS'); } catch (e) { return e as { code: string; messageAr: string }; } })();
+    expect(badRow).toMatchObject({ code: 'BAD_ROW', messageAr: expect.stringContaining('سطر 2') });
+    expect(parseStatement('\uFEFFReference;Amount;Status\r\n"TXA";"1,250.50";ok\r\n')[0]).toEqual({ reference: 'TXA', providerRef: null, amount: 125_050, status: 'SUCCESS' });
+
+    // من الـ API: كشفنا لامبارح، وبعدين كشف المزود فيه اختلافين
+    const today = cairoToday();
+    expect((await api('POST', '/admin/reconciliation/runs', { token: checker.token, body: { providerId: 1, date: today, csv: 'reference,amount,status\nTXA,1,SUCCESS' } })).body.error.code).toBe('DAY_NOT_CLOSED');
+    const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86_400_000));
+    const exp = await apiText(`/admin/reconciliation/ours.csv?providerId=1&date=${yesterday}`, checker.token);
+    expect(exp.status).toBe(200);
+    const lines = exp.text.replace(/^\uFEFF/, '').trim().split('\r\n');
+    const okLines = lines.slice(1).filter((l) => l.endsWith(',SUCCESS'));
+    // سطر ناقص عند المزود + سطر زيادة عنده + ملف كبير (أكبر من حد الـ API العادي) بسطور فاشلة
+    const filler = Array.from({ length: 1500 }, (_, i) => `TXFILL${String(i).padStart(10, '0')},,1.00,FAILED`);
+    const statement = [lines[0], ...lines.slice(1).filter((l) => l !== okLines[0]), 'TXNOTOURS0000001,PX1,12.00,SUCCESS', ...filler].join('\n');
+    expect(statement.length).toBeGreaterThan(32 * 1024);
+    const r = await api('POST', '/admin/reconciliation/runs', { token: checker.token, body: { providerId: 1, date: yesterday, csv: statement, fileName: 'mock.csv' } });
+    expect(r.status).toBe(201);
+    expect(r.body.mismatches).toBe(okLines.length ? 2 : 1);
+
+    const run1 = await api('GET', `/admin/reconciliation/runs/${r.body.id}`, { token: checker.token });
+    expect(run1.body.items.map((i: { issue: string }) => i.issue).sort()).toEqual(okLines.length ? ['MISSING_AT_PROVIDER', 'MISSING_AT_US'] : ['MISSING_AT_US']);
+    const item = run1.body.items[0];
+    expect((await api('POST', `/admin/reconciliation/items/${item.id}/resolve`, { token: checker.token, body: { note: 'المزود صحح الكشف' } })).status).toBe(204);
+    expect((await api('POST', `/admin/reconciliation/items/${item.id}/resolve`, { token: checker.token, body: { note: 'مرة تانية' } })).body.error.code).toBe('ALREADY_RESOLVED');
+    const list = await api('GET', '/admin/reconciliation/runs?providerId=1', { token: checker.token });
+    expect(list.body.items[0]).toMatchObject({ id: r.body.id, business_date: yesterday, open_items: r.body.mismatches - 1 });
+
+    const ops = await adminSession('OPERATIONS');
+    expect((await api('GET', '/admin/reconciliation/runs', { token: ops.token })).status).toBe(200);
+    expect((await api('POST', '/admin/reconciliation/runs', { token: ops.token, body: { providerId: 1, date: yesterday, csv: statement } })).status).toBe(403);
+    // باقي الـ API حده لسه 32kb
+    expect((await api('POST', '/admin/disputes', { token: maker.token, raw: JSON.stringify({ ref: 'TX', reason: 'OTHER', description: 'x'.repeat(40_000) }) })).status).toBe(413);
+  });
+
+  test('dashboard queues: open disputes, risk events and reconciliation items', async () => {
+    const dash = await api('GET', '/admin/dashboard', { token: maker.token });
+    expect(dash.body.queues.disputes).toBeGreaterThanOrEqual(1);
+    expect(typeof dash.body.queues.reconOpen).toBe('number');
+    expect(typeof dash.body.queues.riskOpen).toBe('number');
   });
 
   test('provider setup: registered adapters only, starts disabled with a float account', async () => {

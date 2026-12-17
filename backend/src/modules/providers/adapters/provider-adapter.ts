@@ -17,6 +17,9 @@ export interface PayRequest {
   billingAccount: string;
   amount: number; // بالقرش
   inquiryRef?: string | null;
+  /** كود الفئة عند المزود (كارت/باقة) — في خدمات الفئات الثابتة بس */
+  productCode?: string;
+  kind?: 'TOPUP' | 'BILL' | 'VOUCHER';
 }
 
 export interface PayResult {
@@ -43,6 +46,16 @@ export interface StatusResult {
   providerRef?: string;
   code?: string;
   message?: string;
+  /** لو العملية نجحت والمزود رجّع بيانات إيصال (رقم الكارت مثلًا) */
+  receiptData?: Record<string, string>;
+}
+
+/** سطر في كشف المزود اليومي (للتسوية) */
+export interface StatementRow {
+  reference: string | null;   // مرجعنا (publicRef) زي ما المزود سجله
+  providerRef: string | null;
+  amount: number;             // بالقرش
+  status: 'SUCCESS' | 'FAILED';
 }
 
 export interface ProviderContext {
@@ -58,6 +71,8 @@ export interface ProviderAdapter {
   status(ctx: ProviderContext, publicRef: string, providerRef?: string | null): Promise<StatusResult>;
   /** رصيدنا الحقيقي عند المزود (للتسوية والتنبيه) */
   balance?(ctx: ProviderContext): Promise<number>;
+  /** كشف عمليات يوم (YYYY-MM-DD بتوقيت القاهرة) — لو المزود بيوفره بالـ API */
+  statement?(ctx: ProviderContext, businessDate: string): Promise<StatementRow[]>;
 }
 
 export class ProviderTimeoutError extends Error {

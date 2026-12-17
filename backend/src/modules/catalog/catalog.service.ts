@@ -4,17 +4,29 @@ import { Database, isDuplicateKey, type Executor } from '../../common/db/databas
 import { Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
 
+export type Pricing = 'RANGE' | 'PRODUCTS';
 export interface ServicePatch {
   status?: 'ACTIVE' | 'DISABLED'; minAmount?: number; maxAmount?: number; customerFee?: number;
-  nameAr?: string; nameEn?: string; inputLabelAr?: string; inputRegex?: string; sortOrder?: number; requiresInquiry?: boolean; categoryId?: number;
+  nameAr?: string; nameEn?: string; descriptionAr?: string | null; inputLabelAr?: string; inputRegex?: string; sortOrder?: number;
+  requiresInquiry?: boolean; categoryId?: number; pricing?: Pricing;
 }
 export interface NewService {
-  code: string; categoryId: number; nameAr: string; nameEn: string; kind: 'TOPUP' | 'BILL' | 'VOUCHER'; requiresInquiry: boolean;
-  inputLabelAr: string; inputRegex: string; minAmount: number; maxAmount: number; customerFee: number; sortOrder: number;
+  code: string; categoryId: number; nameAr: string; nameEn: string; descriptionAr?: string; kind: 'TOPUP' | 'BILL' | 'VOUCHER';
+  pricing: Pricing; requiresInquiry: boolean; inputLabelAr: string; inputRegex: string; minAmount?: number; maxAmount?: number;
+  customerFee: number; sortOrder: number;
 }
 export interface RouteInput {
   providerId: number; providerServiceCode: string; commissionBp: number; commissionFixed: number; priority: number; status: 'ACTIVE' | 'DISABLED';
 }
+export interface CategoryInput { code: string; parentId?: number | null; nameAr: string; nameEn: string; descriptionAr?: string; icon?: string; sortOrder: number }
+export interface CategoryPatch { parentId?: number | null; nameAr?: string; nameEn?: string; descriptionAr?: string | null; icon?: string | null; sortOrder?: number; isActive?: boolean }
+export interface ProductInput { code: string; nameAr: string; nameEn: string; descriptionAr?: string; price: number; sortOrder: number }
+export interface ProductPatch { nameAr?: string; nameEn?: string; descriptionAr?: string | null; price?: number; sortOrder?: number; status?: 'ACTIVE' | 'DISABLED' }
+
+/** أقصى عمق للكتالوج: قسم ← قسم فرعي ← قسم فرعي تاني */
+export const MAX_CATEGORY_DEPTH = 3;
+/** حدود المبلغ لخدمات الفئات الثابتة: السعر بييجي من الفئة، والحد الفعلي هو حد الوكيل للعملية */
+const PRODUCTS_RANGE = { min: 1, max: 100_000_000 };
 
 /**
  * صيغة رقم الحساب/التليفون بيكتبها موظف، وبتتنفذ على السيرفر وفي التطبيق،
@@ -30,72 +42,148 @@ export function assertSafeRegex(re: string) {
   try { new RegExp(re); } catch { bad('الصيغة غير صحيحة'); }
 }
 
+function assertPricingRules(kind: string, pricing: Pricing, requiresInquiry: boolean) {
+  if (kind === 'VOUCHER' && pricing !== 'PRODUCTS') {
+    throw Errors.badRequest('VOUCHER_NEEDS_PRODUCTS', 'الكروت لازم تتباع بفئات ثابتة (اختار "فئات ثابتة")');
+  }
+  if (pricing === 'PRODUCTS' && requiresInquiry) {
+    throw Errors.badRequest('PRODUCTS_NO_INQUIRY', 'خدمة الفئات الثابتة ما ينفعش يبقى ليها استعلام — الاستعلام للفواتير بس');
+  }
+}
+
+interface CatRow { id: number; parent_id: number | null; code: string; name_ar: string; icon: string | null; description_ar: string | null; sort_order: number; is_active: boolean }
+
 @Injectable()
 export class CatalogService {
   constructor(private readonly database: Database, private readonly audit: AuditService) {}
 
-  /** قائمة الخدمات لتطبيق الوكيل، مع عمولته حسب شريحته */
+  // ================================================================ agent
+  /**
+   * كتالوج تطبيق الوكيل:
+   *  - items: الأقسام اللي فيها خدمات (قايمة مسطحة بترتيب الشجرة — متوافقة مع الإصدارات القديمة)
+   *  - tree:  نفس الأقسام كشجرة (قسم ← أقسام فرعية) للتصفح
+   * الخدمة بتظهر لو هي شغالة، وكل الأقسام اللي فوقها شغالة، وليها مزود شغال،
+   * ولو بفئات ثابتة: لازم يبقى ليها فئة واحدة شغالة على الأقل.
+   */
   async forAgent(agentId: number) {
-    const rows = await this.database.db
-      .selectFrom('services as s')
-      .innerJoin('service_categories as c', 'c.id', 's.category_id')
-      .innerJoin('agents as a', (j) => j.on('a.id', '=', agentId))
-      .leftJoin('tier_commissions as tc', (j) => j.onRef('tc.service_id', '=', 's.id').onRef('tc.tier_id', '=', 'a.tier_id'))
-      .select([
-        'c.id as category_id', 'c.code as category_code', 'c.name_ar as category_name', 'c.icon', 'c.sort_order as csort',
-        's.code', 's.name_ar', 's.kind', 's.requires_inquiry', 's.input_label_ar', 's.input_regex', 's.min_amount', 's.max_amount',
-        's.customer_fee', 's.sort_order', 'tc.agent_bp', 'tc.agent_fixed',
-      ])
-      .where('s.status', '=', 'ACTIVE')
-      .where('c.is_active', '=', true)
-      .where((eb) => eb.exists(
-        eb.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
-          .select('ps.id').whereRef('ps.service_id', '=', 's.id').where('ps.status', '=', 'ACTIVE').where('p.status', '=', 'ACTIVE'),
-      ))
-      .orderBy('c.sort_order').orderBy('s.sort_order')
-      .execute();
+    const db = this.database.db;
+    const [cats, rows, products] = await Promise.all([
+      db.selectFrom('service_categories')
+        .select(['id', 'parent_id', 'code', 'name_ar', 'icon', 'description_ar', 'sort_order', 'is_active'])
+        .orderBy('sort_order').orderBy('id').execute(),
+      db.selectFrom('services as s')
+        .innerJoin('agents as a', (j) => j.on('a.id', '=', agentId))
+        .leftJoin('tier_commissions as tc', (j) => j.onRef('tc.service_id', '=', 's.id').onRef('tc.tier_id', '=', 'a.tier_id'))
+        .select([
+          's.id', 's.category_id', 's.code', 's.name_ar', 's.description_ar', 's.kind', 's.pricing', 's.requires_inquiry', 's.input_label_ar',
+          's.input_regex', 's.min_amount', 's.max_amount', 's.customer_fee', 's.sort_order', 'tc.agent_bp', 'tc.agent_fixed',
+        ])
+        .where('s.status', '=', 'ACTIVE')
+        .where((eb) => eb.exists(
+          eb.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
+            .select('ps.id').whereRef('ps.service_id', '=', 's.id').where('ps.status', '=', 'ACTIVE').where('p.status', '=', 'ACTIVE'),
+        ))
+        .orderBy('s.sort_order').orderBy('s.id')
+        .execute(),
+      db.selectFrom('service_products').select(['service_id', 'code', 'name_ar', 'description_ar', 'price'])
+        .where('status', '=', 'ACTIVE').orderBy('sort_order').orderBy('price').execute(),
+    ]);
 
-    const cats = new Map<number, { code: string; name: string; icon: string | null; services: unknown[] }>();
+    const byId = new Map(cats.map((c) => [c.id, { ...c, is_active: Boolean(c.is_active) } as CatRow]));
+    const visible = (id: number): boolean => {
+      for (let c = byId.get(id), n = 0; c && n <= MAX_CATEGORY_DEPTH; c = c.parent_id ? byId.get(c.parent_id) : undefined, n++) {
+        if (!c.is_active) return false;
+      }
+      return true;
+    };
+    const productsBy = new Map<number, { code: string; name: string; description: string | null; price: number }[]>();
+    for (const p of products) {
+      if (!productsBy.has(p.service_id)) productsBy.set(p.service_id, []);
+      productsBy.get(p.service_id)!.push({ code: p.code, name: p.name_ar, description: p.description_ar, price: Number(p.price) });
+    }
+
+    const servicesBy = new Map<number, unknown[]>();
     for (const r of rows) {
-      if (!cats.has(r.category_id)) cats.set(r.category_id, { code: r.category_code, name: r.category_name, icon: r.icon, services: [] });
-      cats.get(r.category_id)!.services.push({
-        code: r.code, name: r.name_ar, kind: r.kind, requiresInquiry: Boolean(r.requires_inquiry),
-        inputLabel: r.input_label_ar, inputRegex: r.input_regex, minAmount: Number(r.min_amount), maxAmount: Number(r.max_amount),
-        fee: Number(r.customer_fee), commission: { bp: r.agent_bp ?? 0, fixed: Number(r.agent_fixed ?? 0) },
+      if (!visible(r.category_id)) continue;
+      const prods = r.pricing === 'PRODUCTS' ? productsBy.get(r.id) ?? [] : undefined;
+      if (prods && prods.length === 0) continue;
+      if (!servicesBy.has(r.category_id)) servicesBy.set(r.category_id, []);
+      servicesBy.get(r.category_id)!.push({
+        code: r.code, name: r.name_ar, description: r.description_ar, kind: r.kind, pricing: r.pricing,
+        requiresInquiry: Boolean(r.requires_inquiry), inputLabel: r.input_label_ar, inputRegex: r.input_regex,
+        minAmount: Number(r.min_amount), maxAmount: Number(r.max_amount), fee: Number(r.customer_fee),
+        commission: { bp: r.agent_bp ?? 0, fixed: Number(r.agent_fixed ?? 0) },
+        ...(prods ? { products: prods } : {}),
       });
     }
-    return { items: [...cats.values()] };
+
+    type Node = { code: string; name: string; icon: string | null; description: string | null; parent: string | null; services: unknown[]; children: Node[] };
+    const childrenOf = (parentId: number | null) => cats.filter((c) => c.parent_id === parentId);
+    const build = (c: (typeof cats)[number], depth: number): Node | null => {
+      if (!c.is_active || depth > MAX_CATEGORY_DEPTH) return null;
+      const children = childrenOf(c.id).map((x) => build(x, depth + 1)).filter((x): x is Node => !!x);
+      const services = servicesBy.get(c.id) ?? [];
+      if (!services.length && !children.length) return null;
+      const parent = c.parent_id ? byId.get(c.parent_id)?.code ?? null : null;
+      return { code: c.code, name: c.name_ar, icon: c.icon, description: c.description_ar, parent, services, children };
+    };
+    const tree = childrenOf(null).map((c) => build(c, 1)).filter((x): x is Node => !!x);
+    const items: Omit<Node, 'children'>[] = [];
+    const flatten = (n: Node) => {
+      if (n.services.length) items.push({ code: n.code, name: n.name, icon: n.icon, description: n.description, parent: n.parent, services: n.services });
+      n.children.forEach(flatten);
+    };
+    tree.forEach(flatten);
+    return { items, tree };
   }
 
-  // ------------------------------------------------------------------ admin
+  // ================================================================ admin: services
   async adminList() {
-    const [services, mappings, tiers] = await Promise.all([
-      this.database.db.selectFrom('services as s').innerJoin('service_categories as c', 'c.id', 's.category_id')
-        .select(['s.id', 's.code', 's.name_ar', 's.name_en', 's.kind', 's.requires_inquiry', 's.input_label_ar', 's.input_regex', 's.min_amount', 's.max_amount',
-          's.customer_fee', 's.status', 's.sort_order', 's.category_id', 'c.name_ar as category'])
-        .orderBy('c.sort_order').orderBy('s.sort_order').execute(),
-      this.database.db.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
+    const db = this.database.db;
+    const [services, mappings, tiers, products, providerCodes] = await Promise.all([
+      db.selectFrom('services as s').innerJoin('service_categories as c', 'c.id', 's.category_id')
+        .select(['s.id', 's.code', 's.name_ar', 's.name_en', 's.description_ar', 's.kind', 's.pricing', 's.requires_inquiry', 's.input_label_ar',
+          's.input_regex', 's.min_amount', 's.max_amount', 's.customer_fee', 's.status', 's.sort_order', 's.category_id', 'c.name_ar as category'])
+        .orderBy('c.sort_order').orderBy('s.sort_order').orderBy('s.id').execute(),
+      db.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
         .select(['ps.id', 'ps.service_id', 'ps.provider_id', 'p.name as provider', 'ps.provider_service_code', 'ps.commission_bp', 'ps.commission_fixed', 'ps.priority', 'ps.status'])
         .orderBy('ps.priority').execute(),
-      this.database.db.selectFrom('tier_commissions as tc').innerJoin('commission_tiers as t', 't.id', 'tc.tier_id')
+      db.selectFrom('tier_commissions as tc').innerJoin('commission_tiers as t', 't.id', 'tc.tier_id')
         .select(['tc.tier_id', 't.name_ar as tier', 'tc.service_id', 'tc.agent_bp', 'tc.agent_fixed']).execute(),
+      db.selectFrom('service_products').selectAll().orderBy('sort_order').orderBy('price').execute(),
+      db.selectFrom('provider_products').selectAll().execute(),
     ]);
+    // عدد مرات بيع كل فئة آخر 30 يوم — بيساعد في ترتيب الفئات
+    const sold = await db.selectFrom('transactions').select(['product_id']).select((eb) => eb.fn.countAll<number>().as('n'))
+      .where('product_id', 'is not', null).where('status', '=', 'SUCCESS').where('created_at', '>=', new Date(Date.now() - 30 * 86_400_000))
+      .groupBy('product_id').execute();
+    const soldBy = new Map(sold.map((s) => [s.product_id, Number(s.n)]));
     return services.map((s) => ({
       ...s,
       min_amount: Number(s.min_amount), max_amount: Number(s.max_amount), customer_fee: Number(s.customer_fee),
       requires_inquiry: Boolean(s.requires_inquiry),
       providers: mappings.filter((m) => m.service_id === s.id).map((m) => ({ ...m, commission_fixed: Number(m.commission_fixed) })),
       tiers: tiers.filter((t) => t.service_id === s.id).map((t) => ({ ...t, agent_fixed: Number(t.agent_fixed) })),
+      products: products.filter((p) => p.service_id === s.id).map((p) => ({
+        id: p.id, code: p.code, name_ar: p.name_ar, name_en: p.name_en, description_ar: p.description_ar, price: Number(p.price),
+        status: p.status, sort_order: p.sort_order, sold30d: soldBy.get(p.id) ?? 0,
+        providerCodes: providerCodes.filter((c) => c.product_id === p.id && c.provider_product_code)
+          .map((c) => ({ providerId: c.provider_id, code: c.provider_product_code! })),
+      })),
     }));
   }
 
   async updateService(adminId: number, id: number, patch: ServicePatch, meta: RequestMeta) {
     await this.database.tx(async (trx) => {
-      const s = await trx.selectFrom('services').select(['min_amount', 'max_amount']).where('id', '=', id).forUpdate().executeTakeFirst();
+      const s = await trx.selectFrom('services').select(['min_amount', 'max_amount', 'kind', 'pricing', 'requires_inquiry'])
+        .where('id', '=', id).forUpdate().executeTakeFirst();
       if (!s) throw Errors.notFound('SERVICE');
-      const min = patch.minAmount ?? Number(s.min_amount);
-      const max = patch.maxAmount ?? Number(s.max_amount);
-      if (min <= 0 || min > max) throw Errors.badRequest('INVALID_RANGE', 'الحد الأدنى لازم يكون أقل من الحد الأقصى');
+      const pricing = patch.pricing ?? s.pricing;
+      assertPricingRules(s.kind, pricing, patch.requiresInquiry ?? Boolean(s.requires_inquiry));
+      const range = pricing === 'PRODUCTS' && patch.pricing === 'PRODUCTS' && s.pricing !== 'PRODUCTS'
+        ? PRODUCTS_RANGE
+        : { min: patch.minAmount ?? Number(s.min_amount), max: patch.maxAmount ?? Number(s.max_amount) };
+      if (range.min <= 0 || range.min > range.max) throw Errors.badRequest('INVALID_RANGE', 'الحد الأدنى لازم يكون أقل من الحد الأقصى');
       if (patch.inputRegex != null) assertSafeRegex(patch.inputRegex);
       if (patch.categoryId != null) await this.assertCategory(trx, patch.categoryId);
       await trx.updateTable('services').set({
@@ -103,12 +191,14 @@ export class CatalogService {
         ...(patch.customerFee != null ? { customer_fee: patch.customerFee } : {}),
         ...(patch.nameAr != null ? { name_ar: patch.nameAr } : {}),
         ...(patch.nameEn != null ? { name_en: patch.nameEn } : {}),
+        ...(patch.descriptionAr !== undefined ? { description_ar: patch.descriptionAr || null } : {}),
         ...(patch.inputLabelAr != null ? { input_label_ar: patch.inputLabelAr } : {}),
         ...(patch.inputRegex != null ? { input_regex: patch.inputRegex } : {}),
         ...(patch.sortOrder != null ? { sort_order: patch.sortOrder } : {}),
         ...(patch.requiresInquiry != null ? { requires_inquiry: patch.requiresInquiry } : {}),
         ...(patch.categoryId != null ? { category_id: patch.categoryId } : {}),
-        min_amount: min, max_amount: max,
+        ...(patch.pricing ? { pricing: patch.pricing } : {}),
+        min_amount: range.min, max_amount: range.max,
       }).where('id', '=', id).execute();
       await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'service.update', targetType: 'service', targetId: id, meta, data: { ...patch } }, trx);
     });
@@ -116,19 +206,24 @@ export class CatalogService {
 
   async createService(adminId: number, input: NewService, meta: RequestMeta) {
     assertSafeRegex(input.inputRegex);
-    if (input.minAmount > input.maxAmount) throw Errors.badRequest('INVALID_RANGE', 'الحد الأدنى لازم يكون أقل من الحد الأقصى');
+    assertPricingRules(input.kind, input.pricing, input.requiresInquiry);
+    const range = input.pricing === 'PRODUCTS'
+      ? PRODUCTS_RANGE
+      : { min: input.minAmount ?? 0, max: input.maxAmount ?? 0 };
+    if (range.min <= 0 || range.min > range.max) throw Errors.badRequest('INVALID_RANGE', 'الحد الأدنى لازم يكون أقل من الحد الأقصى');
     try {
       return await this.database.tx(async (trx) => {
         await this.assertCategory(trx, input.categoryId);
         const r = await trx.insertInto('services').values({
-          code: input.code, category_id: input.categoryId, name_ar: input.nameAr, name_en: input.nameEn, kind: input.kind,
+          code: input.code, category_id: input.categoryId, name_ar: input.nameAr, name_en: input.nameEn,
+          description_ar: input.descriptionAr || null, kind: input.kind, pricing: input.pricing,
           requires_inquiry: input.requiresInquiry, input_label_ar: input.inputLabelAr, input_regex: input.inputRegex,
-          min_amount: input.minAmount, max_amount: input.maxAmount, customer_fee: input.customerFee,
-          // الخدمة الجديدة بتبدأ موقوفة لحد ما يتضاف لها مزود وعمولات
+          min_amount: range.min, max_amount: range.max, customer_fee: input.customerFee,
+          // الخدمة الجديدة بتبدأ موقوفة لحد ما يتضاف لها مزود وعمولات (وفئات لو بفئات ثابتة)
           status: 'DISABLED', sort_order: input.sortOrder,
         }).executeTakeFirstOrThrow();
         const id = Number(r.insertId);
-        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'service.create', targetType: 'service', targetId: id, meta, data: { code: input.code } }, trx);
+        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'service.create', targetType: 'service', targetId: id, meta, data: { code: input.code, pricing: input.pricing } }, trx);
         return { id };
       });
     } catch (e) {
@@ -137,23 +232,82 @@ export class CatalogService {
     }
   }
 
-  // --------------------------------------------------------------- categories
-  async listCategories() {
-    const rows = await this.database.db.selectFrom('service_categories as c')
-      .select(['c.id', 'c.code', 'c.name_ar', 'c.name_en', 'c.icon', 'c.sort_order', 'c.is_active'])
-      .select((eb) => eb.selectFrom('services as s').whereRef('s.category_id', '=', 'c.id').select(eb.fn.countAll<number>().as('n')).as('services'))
-      .orderBy('c.sort_order').execute();
-    return rows.map((r) => ({ ...r, is_active: Boolean(r.is_active), services: Number(r.services ?? 0) }));
-  }
-
-  async createCategory(adminId: number, input: { code: string; nameAr: string; nameEn: string; icon?: string; sortOrder: number }, meta: RequestMeta) {
+  // ================================================================ admin: products (الفئات)
+  async createProduct(adminId: number, serviceId: number, input: ProductInput, meta: RequestMeta) {
     try {
       return await this.database.tx(async (trx) => {
-        const r = await trx.insertInto('service_categories').values({
-          code: input.code, name_ar: input.nameAr, name_en: input.nameEn, icon: input.icon ?? null, sort_order: input.sortOrder, is_active: true,
+        const s = await trx.selectFrom('services').select(['id', 'pricing']).where('id', '=', serviceId).executeTakeFirst();
+        if (!s) throw Errors.notFound('SERVICE');
+        if (s.pricing !== 'PRODUCTS') throw Errors.badRequest('SERVICE_NOT_PRODUCTS', 'الخدمة دي بمبلغ مفتوح — غيّر طريقة التسعير لـ "فئات ثابتة" الأول');
+        const r = await trx.insertInto('service_products').values({
+          service_id: serviceId, code: input.code, name_ar: input.nameAr, name_en: input.nameEn, description_ar: input.descriptionAr || null,
+          price: input.price, status: 'ACTIVE', sort_order: input.sortOrder,
         }).executeTakeFirstOrThrow();
         const id = Number(r.insertId);
-        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'category.create', targetType: 'category', targetId: id, meta, data: { code: input.code } }, trx);
+        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'product.create', targetType: 'product', targetId: id, meta, data: { serviceId, code: input.code, price: input.price } }, trx);
+        return { id };
+      });
+    } catch (e) {
+      if (isDuplicateKey(e)) throw Errors.conflict('DUPLICATE_CODE', 'كود الفئة مستخدم قبل كده في نفس الخدمة');
+      throw e;
+    }
+  }
+
+  async updateProduct(adminId: number, id: number, p: ProductPatch, meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const exists = await trx.selectFrom('service_products').select('id').where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!exists) throw Errors.notFound('PRODUCT');
+      await trx.updateTable('service_products').set({
+        ...(p.nameAr != null ? { name_ar: p.nameAr } : {}),
+        ...(p.nameEn != null ? { name_en: p.nameEn } : {}),
+        ...(p.descriptionAr !== undefined ? { description_ar: p.descriptionAr || null } : {}),
+        ...(p.price != null ? { price: p.price } : {}),
+        ...(p.sortOrder != null ? { sort_order: p.sortOrder } : {}),
+        ...(p.status ? { status: p.status } : {}),
+      }).where('id', '=', id).execute();
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'product.update', targetType: 'product', targetId: id, meta, data: { ...p } }, trx);
+    });
+  }
+
+  /** كود الفئة عند مزود معين (null = نفس كود الفئة عندنا) */
+  async setProviderProductCode(adminId: number, productId: number, providerId: number, code: string | null, meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const p = await trx.selectFrom('service_products').select(['service_id']).where('id', '=', productId).executeTakeFirst();
+      if (!p) throw Errors.notFound('PRODUCT');
+      const route = await trx.selectFrom('provider_services').select('id').where('service_id', '=', p.service_id).where('provider_id', '=', providerId).executeTakeFirst();
+      if (!route) throw Errors.badRequest('NOT_ROUTED', 'المزود ده مش مربوط بالخدمة');
+      await trx.insertInto('provider_products').values({ provider_id: providerId, product_id: productId, provider_product_code: code })
+        .onDuplicateKeyUpdate({ provider_product_code: code }).execute();
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'product.provider_code', targetType: 'product', targetId: productId, meta, data: { providerId, code } }, trx);
+    });
+  }
+
+  // ================================================================ admin: categories (شجرة)
+  async listCategories() {
+    const db = this.database.db;
+    const [rows, direct] = await Promise.all([
+      db.selectFrom('service_categories')
+        .select(['id', 'parent_id', 'code', 'name_ar', 'name_en', 'description_ar', 'icon', 'sort_order', 'is_active'])
+        .orderBy('sort_order').orderBy('id').execute(),
+      db.selectFrom('services').select(['category_id', 'status']).select((eb) => eb.fn.countAll<number>().as('n')).groupBy(['category_id', 'status']).execute(),
+    ]);
+    const count = (id: number, active?: boolean) => direct.filter((d) => d.category_id === id && (active == null || (d.status === 'ACTIVE') === active))
+      .reduce((s, d) => s + Number(d.n), 0);
+    return rows.map((r) => ({
+      ...r, is_active: Boolean(r.is_active), services: count(r.id), activeServices: count(r.id, true),
+    }));
+  }
+
+  async createCategory(adminId: number, input: CategoryInput, meta: RequestMeta) {
+    try {
+      return await this.database.tx(async (trx) => {
+        if (input.parentId != null) await this.assertParent(trx, null, input.parentId);
+        const r = await trx.insertInto('service_categories').values({
+          code: input.code, parent_id: input.parentId ?? null, name_ar: input.nameAr, name_en: input.nameEn,
+          description_ar: input.descriptionAr || null, icon: input.icon ?? null, sort_order: input.sortOrder, is_active: true,
+        }).executeTakeFirstOrThrow();
+        const id = Number(r.insertId);
+        await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'category.create', targetType: 'category', targetId: id, meta, data: { code: input.code, parentId: input.parentId ?? null } }, trx);
         return { id };
       });
     } catch (e) {
@@ -162,13 +316,16 @@ export class CatalogService {
     }
   }
 
-  async updateCategory(adminId: number, id: number, p: { nameAr?: string; nameEn?: string; icon?: string | null; sortOrder?: number; isActive?: boolean }, meta: RequestMeta) {
+  async updateCategory(adminId: number, id: number, p: CategoryPatch, meta: RequestMeta) {
     await this.database.tx(async (trx) => {
       const exists = await trx.selectFrom('service_categories').select('id').where('id', '=', id).forUpdate().executeTakeFirst();
       if (!exists) throw Errors.notFound('CATEGORY');
+      if (p.parentId != null) await this.assertParent(trx, id, p.parentId);
       await trx.updateTable('service_categories').set({
+        ...(p.parentId !== undefined ? { parent_id: p.parentId } : {}),
         ...(p.nameAr != null ? { name_ar: p.nameAr } : {}),
         ...(p.nameEn != null ? { name_en: p.nameEn } : {}),
+        ...(p.descriptionAr !== undefined ? { description_ar: p.descriptionAr || null } : {}),
         ...(p.icon !== undefined ? { icon: p.icon } : {}),
         ...(p.sortOrder != null ? { sort_order: p.sortOrder } : {}),
         ...(p.isActive != null ? { is_active: p.isActive } : {}),
@@ -177,7 +334,30 @@ export class CatalogService {
     });
   }
 
-  // ------------------------------------------------------------------ routing
+  /**
+   * قسم أب صالح: موجود، مش القسم نفسه ولا واحد من أولاده (عشان ما يحصلش لف)،
+   * والعمق بعد النقل ما يزيدش عن MAX_CATEGORY_DEPTH.
+   */
+  private async assertParent(ex: Executor, selfId: number | null, parentId: number) {
+    const all = await ex.selectFrom('service_categories').select(['id', 'parent_id']).execute();
+    const parentOf = new Map(all.map((c) => [c.id, c.parent_id]));
+    if (!parentOf.has(parentId)) throw Errors.notFound('CATEGORY');
+    // عمق الأب من فوق
+    let depth = 1;
+    for (let cur: number | null | undefined = parentId; cur != null; cur = parentOf.get(cur)) {
+      if (cur === selfId) throw Errors.badRequest('CATEGORY_CYCLE', 'ما ينفعش القسم يبقى جوه نفسه أو جوه قسم من أقسامه الفرعية');
+      if (depth > MAX_CATEGORY_DEPTH + 1) break;
+      depth++;
+    }
+    // ارتفاع القسم اللي بيتنقل (هو وأولاده)
+    const height = (id: number): number => 1 + Math.max(0, ...all.filter((c) => c.parent_id === id).map((c) => height(c.id)));
+    const total = (depth - 1) + (selfId != null ? height(selfId) : 1);
+    if (total > MAX_CATEGORY_DEPTH) {
+      throw Errors.badRequest('CATEGORY_TOO_DEEP', `أقصى عمق للكتالوج ${MAX_CATEGORY_DEPTH} مستويات (قسم ← فرعي ← فرعي)`);
+    }
+  }
+
+  // ================================================================ routing
   /**
    * ربط خدمة بمزود (أو تعديل الربط): كود الخدمة عند المزود + عمولتنا + الأولوية.
    * ممنوع عمولة المزود تبقى أقل من عمولة أي شريحة وكلاء على الخدمة (خسارة في كل عملية).

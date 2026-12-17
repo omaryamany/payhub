@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import type {
   InquiryResult, PayRequest, PayResult, ProviderAdapter, ProviderContext, StatusResult,
 } from './provider-adapter';
@@ -9,10 +9,11 @@ import type {
  *   ...8  → المزود ما ردش (UNKNOWN) — والاستعلام بعدها بيقول نجحت
  *   ...7  → المزود ما ردش — والاستعلام بيقول مش موجودة (ما وصلتلوش)
  *   غير كده → نجاح
+ * الكروت (kind = VOUCHER) بترجع رقم سري ورقم مسلسل في بيانات الإيصال.
  */
 export class MockAdapter implements ProviderAdapter {
   readonly name = 'mock';
-  private readonly ledger = new Map<string, { providerRef: string; ok: boolean }>();
+  private readonly ledger = new Map<string, { providerRef: string; ok: boolean; receiptData?: Record<string, string> }>();
 
   async inquire(_ctx: ProviderContext, _service: string, account: string): Promise<InquiryResult> {
     await delay(150);
@@ -33,25 +34,32 @@ export class MockAdapter implements ProviderAdapter {
     const last = req.billingAccount.slice(-1);
     if (last === '9') return { outcome: 'FAILED', code: 'INVALID_ACCOUNT', message: 'رقم غير صحيح' };
     const providerRef = `MCK${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const receiptData = req.kind === 'VOUCHER' ? voucher() : undefined;
     if (last === '8') {
-      this.ledger.set(req.publicRef, { providerRef, ok: true });
+      this.ledger.set(req.publicRef, { providerRef, ok: true, receiptData });
       return { outcome: 'UNKNOWN', message: 'timeout (simulated)' };
     }
     if (last === '7') return { outcome: 'UNKNOWN', message: 'timeout (simulated, not received)' };
-    this.ledger.set(req.publicRef, { providerRef, ok: true });
-    return { outcome: 'SUCCESS', providerRef, code: '00', message: 'Approved' };
+    this.ledger.set(req.publicRef, { providerRef, ok: true, receiptData });
+    return { outcome: 'SUCCESS', providerRef, code: '00', message: 'Approved', receiptData };
   }
 
   async status(_ctx: ProviderContext, publicRef: string): Promise<StatusResult> {
     await delay(100);
     const t = this.ledger.get(publicRef);
     if (!t) return { outcome: 'NOT_FOUND' };
-    return { outcome: t.ok ? 'SUCCESS' : 'FAILED', providerRef: t.providerRef };
+    return { outcome: t.ok ? 'SUCCESS' : 'FAILED', providerRef: t.providerRef, receiptData: t.receiptData };
   }
 
   async balance(): Promise<number> {
     return 100_000_00;
   }
+}
+
+/** كارت تجريبي: رقم سري 14 رقم + رقم مسلسل */
+function voucher(): Record<string, string> {
+  const digits = (n: number) => Array.from({ length: n }, () => randomInt(10)).join('');
+  return { pin: digits(14), serial: `SN${digits(10)}` };
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));

@@ -1,41 +1,122 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { get } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { Icon, type IconName } from './Icon';
+import { count } from './ui';
 
-const NAV: { to: string; label: string; perm: string; icon: string }[] = [
-  { to: '/', label: 'الرئيسية', perm: 'dashboard.view', icon: '◧' },
-  { to: '/transactions', label: 'العمليات', perm: 'transactions.view', icon: '⇄' },
-  { to: '/agents', label: 'الوكلاء', perm: 'agents.view', icon: '◉' },
-  { to: '/topups', label: 'شحن المحافظ', perm: 'topups.view', icon: '＋' },
-  { to: '/adjustments', label: 'تسويات المحافظ', perm: 'adjustments.request', icon: '±' },
-  { to: '/reports', label: 'التقارير', perm: 'reports.view', icon: '▤' },
-  { to: '/providers', label: 'المزودين', perm: 'providers.view', icon: '⛁' },
-  { to: '/services', label: 'الخدمات والعمولات', perm: 'services.view', icon: '☰' },
-  { to: '/ledger', label: 'الحسابات', perm: 'ledger.view', icon: '∑' },
-  { to: '/audit', label: 'سجل التدقيق', perm: 'audit.view', icon: '⚑' },
-  { to: '/admins', label: 'المستخدمين', perm: 'admins.manage', icon: '⚙' },
-  ...(import.meta.env.VITE_DEMO === 'true' ? [{ to: '/demo-sms', label: 'رسائل SMS التجريبية', perm: 'agents.kyc', icon: '✉' }] : []),
+type CountKey = 'review' | 'topups' | 'fundings' | 'kyc' | 'disputes' | 'adjustments' | 'recon' | 'risk';
+interface NavItem { to: string; label: string; perm: string; icon: IconName; countKey?: CountKey }
+const HOT: CountKey[] = ['review', 'disputes'];
+
+const GROUPS: { title: string; items: NavItem[] }[] = [
+  {
+    title: 'التشغيل',
+    items: [
+      { to: '/', label: 'الرئيسية', perm: 'dashboard.view', icon: 'home' },
+      { to: '/transactions', label: 'العمليات', perm: 'transactions.view', icon: 'list', countKey: 'review' },
+      { to: '/disputes', label: 'الشكاوى', perm: 'disputes.view', icon: 'ticket', countKey: 'disputes' },
+      { to: '/agents', label: 'الوكلاء', perm: 'agents.view', icon: 'store', countKey: 'kyc' },
+      { to: '/topups', label: 'شحن المحافظ', perm: 'topups.view', icon: 'wallet', countKey: 'topups' },
+      { to: '/providers', label: 'المزودين', perm: 'providers.view', icon: 'server', countKey: 'fundings' },
+    ],
+  },
+  {
+    title: 'المالية',
+    items: [
+      { to: '/adjustments', label: 'تسويات المحافظ', perm: 'adjustments.request', icon: 'scale', countKey: 'adjustments' },
+      { to: '/reconciliation', label: 'مطابقة المزودين', perm: 'reconciliation.view', icon: 'compare', countKey: 'recon' },
+      { to: '/reports', label: 'التقارير', perm: 'reports.view', icon: 'chart' },
+      { to: '/ledger', label: 'الحسابات', perm: 'ledger.view', icon: 'book' },
+    ],
+  },
+  {
+    title: 'الرقابة',
+    items: [
+      { to: '/risk', label: 'المخاطر والاحتيال', perm: 'risk.view', icon: 'radar', countKey: 'risk' },
+      { to: '/audit', label: 'سجل التدقيق', perm: 'audit.view', icon: 'shield' },
+    ],
+  },
+  {
+    title: 'الإعدادات',
+    items: [
+      { to: '/services', label: 'الكتالوج والعمولات', perm: 'services.view', icon: 'grid' },
+      { to: '/admins', label: 'المستخدمين', perm: 'admins.manage', icon: 'users' },
+      ...(import.meta.env.VITE_DEMO === 'true' ? [{ to: '/demo-sms', label: 'رسائل SMS التجريبية', perm: 'agents.kyc', icon: 'message' as const }] : []),
+    ],
+  },
 ];
+
+type Counts = Record<CountKey, number>;
+interface DashboardCounts {
+  pendingTopups: { count: number };
+  pendingFundings: number;
+  agents: Record<string, number>;
+  queues: { disputes: number; riskOpen: number; reconOpen: number; pendingAdjustments: number; manualReview: number };
+}
+
+/** أعداد "مستنياك" جنب كل قسم — بتتحدث مع كل تنقّل وكل دقيقة */
+function useNavCounts(enabled: boolean): Counts | null {
+  const { pathname } = useLocation();
+  const [counts, setCounts] = useState<Counts | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    const load = () => get<DashboardCounts>('/admin/dashboard')
+      .then((d) => alive && setCounts({
+        review: d.queues.manualReview, topups: d.pendingTopups.count, fundings: d.pendingFundings, kyc: d.agents.PENDING_KYC ?? 0,
+        disputes: d.queues.disputes, adjustments: d.queues.pendingAdjustments, recon: d.queues.reconOpen, risk: d.queues.riskOpen,
+      }))
+      .catch(() => undefined); // العدّاد تجميلي — ما نعطلش الصفحة لو فشل
+    void load();
+    const t = setInterval(load, 60_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [enabled, pathname]);
+  return counts;
+}
 
 export function Layout() {
   const { me, can, logout } = useAuth();
+  const counts = useNavCounts(can('dashboard.view'));
+  const initial = me?.full_name?.trim().charAt(0) ?? '؟';
+
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand">PayHub</div>
-        <nav>
-          {NAV.filter((n) => can(n.perm)).map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => (isActive ? 'active' : '')}>
-              <span className="nav-icon" aria-hidden>{n.icon}</span>
-              {n.label}
-            </NavLink>
-          ))}
+        <div className="brand">
+          <span className="brand-mark"><Icon name="bolt" size={18} /></span>
+          PayHub
+        </div>
+        <nav aria-label="القائمة الرئيسية">
+          {GROUPS.map((g) => {
+            const items = g.items.filter((n) => can(n.perm));
+            if (!items.length) return null;
+            return (
+              <div key={g.title} style={{ display: 'contents' }}>
+                <div className="nav-group">{g.title}</div>
+                {items.map((n) => {
+                  const c = n.countKey && counts ? counts[n.countKey] : 0;
+                  return (
+                    <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => (isActive ? 'active' : '')}>
+                      <Icon name={n.icon} />
+                      <span className="nav-label">{n.label}</span>
+                      {c > 0 && <span className={`nav-count ${n.countKey && HOT.includes(n.countKey) ? 'hot' : ''}`} aria-label={`${count(c)} مستني`}>{count(c)}</span>}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
         <div className="sidebar-foot">
           <NavLink to="/account" className={({ isActive }) => `who ${isActive ? 'active' : ''}`} title="حسابي والأمان">
-            <strong>{me?.full_name}</strong>
-            <small>{me?.role_name} • حسابي</small>
+            <span className="avatar" aria-hidden>{initial}</span>
+            <span className="who-text">
+              <strong>{me?.full_name}</strong>
+              <small>{me?.role_name} · حسابي</small>
+            </span>
           </NavLink>
-          <button className="btn ghost wide" onClick={() => void logout()}>تسجيل خروج</button>
+          <button className="btn ghost sm" onClick={() => void logout()}><Icon name="logout" size={16} />تسجيل خروج</button>
         </div>
       </aside>
       <main className="content">

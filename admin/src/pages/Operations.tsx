@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { get, patch, post, put, qs } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, date, money, toPiasters, useAction, useLoad } from '../components/ui';
+import { Icon } from '../components/Icon';
+import { BackLink, Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, count, date, money, statusLabel, statusTone, toPiasters, useAction, useLoad } from '../components/ui';
 import { TopupRequestModal } from './Agents';
+import { OpenDisputeModal, REASON } from './Control';
 
 // ======================================================================= topups
 interface Topup {
@@ -31,49 +33,65 @@ export function TopupsPage() {
 
   return (
     <>
-      <PageHeader title="شحن محافظ الوكلاء" subtitle="أي طلب لازم يوافق عليه موظف غير اللي سجّله"
-        actions={can('topups.request') && <button className="btn primary" onClick={() => setCreating(true)}>+ طلب شحن</button>} />
-      <Card>
-        <div className="tabs">
-          {['PENDING', 'APPROVED', 'REJECTED'].map((s) => (
-            <button key={s} className={s === status ? 'on' : ''} onClick={() => setParams({ status: s })}><Badge status={s} /></button>
-          ))}
-        </div>
-        <ErrorBox error={error ?? act.error} />
-        {data && data.items.length === 0 && <Empty />}
-        {data && data.items.length > 0 && (
-          <>
-            <table className="table">
-              <thead><tr><th>#</th><th>الوكيل</th><th>المبلغ</th><th>الطريقة</th><th>المرجع</th><th>من</th><th>التاريخ</th><th>الحالة</th><th></th></tr></thead>
-              <tbody>
-                {data.items.map((t) => (
-                  <tr key={t.id}>
-                    <td>{t.id}</td>
-                    <td><Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link> <small className="muted mono">{t.agent_code}</small></td>
-                    <td><strong>{money(t.amount)}</strong></td>
-                    <td>{METHOD[t.method] ?? t.method}</td>
-                    <td className="mono" dir="ltr">{t.external_ref}</td>
-                    <td>{t.requested_by_type === 'AGENT' ? 'الوكيل' : 'موظف'}</td>
-                    <td>{date(t.created_at)}</td>
-                    <td><Badge status={t.status} />{t.decided_by_name && <small className="muted"><br />{t.decided_by_name}</small>}</td>
-                    <td className="row-actions">
-                      {t.status === 'PENDING' && can('topups.approve') && (<>
-                        <button className="btn sm primary" disabled={act.busy} onClick={() => decide(t, true)}>موافقة</button>
-                        <button className="btn sm ghost danger-text" disabled={act.busy} onClick={() => decide(t, false)}>رفض</button>
-                      </>)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <Pager page={page} pageSize={25} total={data.total} onPage={(p) => setParams({ status, page: String(p) })} />
-          </>
-        )}
-      </Card>
+      <PageHeader title="شحن المحافظ" subtitle="كل طلب محتاج موافقة شخص تاني غير اللي سجّله"
+        actions={can('topups.request') && <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />تسجيل طلب شحن</button>} />
+      <div className="pills" role="tablist" aria-label="حالة الطلب">
+        {['PENDING', 'APPROVED', 'REJECTED'].map((s) => (
+          <button key={s} role="tab" aria-selected={s === status} className={`pill${s === status ? ' on' : ''}`} onClick={() => setParams({ status: s })}>{statusLabel(s)}</button>
+        ))}
+      </div>
+      <ErrorBox error={error ?? act.error} />
+      {status === 'PENDING' && can('topups.approve') && (
+        <div className="alert info"><Icon name="info" /><span>قبل الموافقة: افتح كشف البنك واتأكد إن المبلغ ورقم المرجع موجودين فعلًا. نفس رقم المرجع مش ممكن يتحسب مرتين.</span></div>
+      )}
+      {data && data.items.length === 0 && <div className="card empty">{status === 'PENDING' ? 'مفيش طلبات مستنية. كله تمام.' : 'لا توجد طلبات'}</div>}
+      {data && data.items.length > 0 && (
+        <>
+          <div className="req-list">
+            {data.items.map((t) => {
+              const ageMin = Math.floor((Date.now() - new Date(t.created_at).getTime()) / 60_000);
+              const old = t.status === 'PENDING' && ageMin >= 30;
+              return (
+                <article key={t.id} className={`req${old ? ' old' : ''}`}>
+                  <div className="req-who">
+                    <strong><Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link></strong>
+                    <span className="muted small">
+                      <span className="mono">{t.agent_code}</span> · سجّله {t.requested_by_type === 'AGENT' ? 'الوكيل من التطبيق' : 'موظف'} · {t.status === 'PENDING' ? ago(ageMin) : date(t.created_at)}
+                    </span>
+                  </div>
+                  <div className="req-meta">
+                    <small>الطريقة والمرجع</small>
+                    <strong>{METHOD[t.method] ?? t.method} · <span className="mono" dir="ltr">{t.external_ref}</span></strong>
+                    {t.notes && <span className="muted small">{t.notes}</span>}
+                  </div>
+                  <div className="req-amt">
+                    <small>المبلغ</small>
+                    <strong>{money(t.amount)}</strong>
+                  </div>
+                  <div className="req-actions">
+                    {t.status === 'PENDING' && can('topups.approve') ? (<>
+                      <button className="btn danger" disabled={act.busy} onClick={() => decide(t, false)}>رفض</button>
+                      <button className="btn primary" disabled={act.busy} onClick={() => decide(t, true)}>طابقت التحويل · موافقة</button>
+                    </>) : (
+                      <span className="actions">
+                        <Badge status={t.status} />
+                        {t.decided_by_name && <small className="muted">{t.decided_by_name}{t.decision_note ? ` — ${t.decision_note}` : ''}</small>}
+                      </span>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <Pager page={page} pageSize={25} total={data.total} onPage={(p) => setParams({ status, page: String(p) })} />
+        </>
+      )}
       {creating && <TopupRequestModal onClose={() => setCreating(false)} onDone={() => { setCreating(false); void reload(); }} />}
     </>
   );
 }
+
+const ago = (min: number) => (min < 1 ? 'دلوقتي' : min < 60 ? `من ${min} دقيقة` : `من ${Math.floor(min / 60)} ساعة`);
 
 // ======================================================================= transactions
 interface TxRow {
@@ -81,6 +99,16 @@ interface TxRow {
   billing_account_masked: string; provider_ref: string | null; created_at: string; agent_id: number; agent_code: string; shop_name: string;
   service: string; provider: string;
 }
+
+const TX_FILTERS: { value: string; label: string }[] = [
+  { value: '', label: 'الكل' },
+  { value: 'MANUAL_REVIEW', label: 'محتاجة حل يدوي' },
+  { value: 'UNKNOWN', label: 'قيد التأكيد' },
+  { value: 'SUCCESS', label: 'نجحت' },
+  { value: 'FAILED', label: 'فشلت' },
+  { value: 'SENT', label: 'اتبعتت للمزود' },
+  { value: 'HELD', label: 'محجوزة' },
+];
 
 export function TransactionsPage() {
   const [params, setParams] = useSearchParams();
@@ -96,37 +124,45 @@ export function TransactionsPage() {
 
   return (
     <>
-      <PageHeader title="العمليات" />
-      <Card>
-        <form className="filters" onSubmit={(e) => { e.preventDefault(); const p = new URLSearchParams(params); ref ? p.set('ref', ref) : p.delete('ref'); account ? p.set('account', account) : p.delete('account'); p.delete('page'); setParams(p); }}>
+      <PageHeader title="العمليات" subtitle={data ? `${count(data.total)} عملية حسب الفلتر الحالي` : undefined} />
+      <form className="filters" onSubmit={(e) => { e.preventDefault(); const p = new URLSearchParams(params); ref ? p.set('ref', ref) : p.delete('ref'); account ? p.set('account', account) : p.delete('account'); p.delete('page'); setParams(p); }}>
+        <label className="search-input">
+          <Icon name="search" />
+          <span className="sr-only">رقم العملية</span>
           <input placeholder="رقم العملية TX…" dir="ltr" value={ref} onChange={(e) => setRef(e.target.value)} />
-          <input placeholder="رقم العميل (موبايل/عداد)" dir="ltr" value={account} onChange={(e) => setAccount(e.target.value)} />
-          <select value={filters.status} onChange={(e) => set('status', e.target.value)}>
-            <option value="">كل الحالات</option>
-            {['SUCCESS', 'FAILED', 'UNKNOWN', 'MANUAL_REVIEW', 'HELD', 'SENT'].map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <input type="date" value={filters.from} onChange={(e) => set('from', e.target.value)} aria-label="من" />
-          <input type="date" value={filters.to} onChange={(e) => set('to', e.target.value)} aria-label="إلى" />
-          <button className="btn">بحث</button>
-        </form>
-        {filters.agentId && <p className="muted">عمليات وكيل واحد — <button className="link" onClick={() => set('agentId', '')}>إلغاء الفلتر</button></p>}
-        <ErrorBox error={error} />
-        {data && data.items.length === 0 && <Empty />}
+        </label>
+        <label className="search-input">
+          <Icon name="search" />
+          <span className="sr-only">رقم العميل</span>
+          <input placeholder="رقم العميل (موبايل / عداد)" dir="ltr" value={account} onChange={(e) => setAccount(e.target.value)} />
+        </label>
+        <input type="date" value={filters.from} onChange={(e) => set('from', e.target.value)} aria-label="من تاريخ" />
+        <input type="date" value={filters.to} onChange={(e) => set('to', e.target.value)} aria-label="إلى تاريخ" />
+        <button className="btn">بحث</button>
+      </form>
+      <div className="pills" role="tablist" aria-label="حالة العملية">
+        {TX_FILTERS.map((f) => (
+          <button key={f.value} role="tab" aria-selected={filters.status === f.value} className={`pill${filters.status === f.value ? ' on' : ''}`} onClick={() => set('status', f.value)}>{f.label}</button>
+        ))}
+      </div>
+      {filters.agentId && <p className="muted">عمليات وكيل واحد — <button className="link" onClick={() => set('agentId', '')}>إلغاء الفلتر</button></p>}
+      <ErrorBox error={error} />
+      <section className="card flush">
+        {data && data.items.length === 0 && <div className="empty">مفيش عمليات بالفلتر ده</div>}
         {data && data.items.length > 0 && (
           <>
-            <table className="table">
-              <thead><tr><th>العملية</th><th>الخدمة</th><th>رقم العميل</th><th>المبلغ</th><th>ربح الشركة</th><th>الوكيل</th><th>المزود</th><th>التاريخ</th><th>الحالة</th></tr></thead>
+            <table className="table nowrap">
+              <thead><tr><th>المرجع</th><th>التاريخ</th><th>الوكيل</th><th>الخدمة</th><th>رقم العميل</th><th className="end">المبلغ</th><th className="end">ربح الشركة</th><th>الحالة</th></tr></thead>
               <tbody>
                 {data.items.map((t) => (
-                  <tr key={t.id}>
+                  <tr key={t.id} className={t.status === 'MANUAL_REVIEW' ? 'flagged' : ''}>
                     <td><Link to={`/transactions/${t.id}`} className="mono">{t.public_ref}</Link></td>
-                    <td>{t.service}</td>
+                    <td className="small">{date(t.created_at)}</td>
+                    <td><Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link><span className="cell-sub mono">{t.agent_code}</span></td>
+                    <td>{t.service}<span className="cell-sub">{t.provider}</span></td>
                     <td className="mono" dir="ltr">{t.billing_account_masked}</td>
-                    <td>{money(t.amount)}</td>
-                    <td>{t.status === 'SUCCESS' ? money(t.provider_commission - t.agent_commission + t.customer_fee) : '—'}</td>
-                    <td><Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link></td>
-                    <td>{t.provider}</td>
-                    <td>{date(t.created_at)}</td>
+                    <td className="end">{money(t.amount)}</td>
+                    <td className="end">{t.status === 'SUCCESS' ? money(t.provider_commission - t.agent_commission + t.customer_fee) : '—'}</td>
                     <td><Badge status={t.status} /></td>
                   </tr>
                 ))}
@@ -135,7 +171,7 @@ export function TransactionsPage() {
             <Pager page={filters.page} pageSize={25} total={data.total} onPage={(p) => set('page', String(p))} />
           </>
         )}
-      </Card>
+      </section>
     </>
   );
 }
@@ -145,84 +181,170 @@ interface TxDetail extends TxRow {
   next_check_at: string | null; completed_at: string | null;
   events: { id: number; from_status: string | null; to_status: string; note: string | null; actor_type: string; created_at: string }[];
   ledger: { entry_id: number; entry_type: string; account: string; account_name: string; direction: 'D' | 'C'; amount: number; created_at: string }[];
+  product: string | null; product_code: string | null; service_kind: string;
+  receipt: Record<string, string> | null;
+  disputes: { id: number; status: string; reason: string; created_at: string }[];
+  riskEvents: { id: number; rule_code: string; action: string; detail: string; reviewed_at: string | null }[];
 }
+const RECEIPT_LABEL: Record<string, string> = { pin: 'الرقم السري', serial: 'الرقم المسلسل' };
+
+const ACTOR: Record<string, string> = { SYSTEM: 'النظام', AGENT: 'الوكيل', ADMIN: 'موظف', PROVIDER: 'المزود' };
 
 export function TransactionDetailPage() {
   const { id } = useParams();
   const { can } = useAuth();
   const { data: t, error, reload } = useLoad(() => get<TxDetail>(`/admin/transactions/${id}`), [id]);
-  const [resolving, setResolving] = useState(false);
+  const [disputing, setDisputing] = useState(false);
   if (error) return <ErrorBox error={error} />;
   if (!t) return null;
   const resolvable = ['UNKNOWN', 'MANUAL_REVIEW'].includes(t.status) && can('transactions.resolve');
+  const open = ['HELD', 'SENT', 'UNKNOWN', 'MANUAL_REVIEW'].includes(t.status);
+  const activeDispute = t.disputes.find((d) => ['OPEN', 'INVESTIGATING', 'REFUND_PENDING'].includes(d.status));
+  const canDispute = t.status === 'SUCCESS' && !activeDispute && can('disputes.manage');
 
   return (
     <>
-      <PageHeader title={`العملية ${t.public_ref}`} subtitle={`${t.service} — ${t.shop_name}`}
-        actions={resolvable && <button className="btn primary" onClick={() => setResolving(true)}>حسم يدوي</button>} />
-      <div className="tiles">
-        <div className="tile"><span className="muted">الحالة</span><strong><Badge status={t.status} /></strong></div>
-        <div className="tile"><span className="muted">المبلغ</span><strong>{money(t.amount)}</strong><small className="muted">رسوم: {money(t.customer_fee)}</small></div>
-        <div className="tile"><span className="muted">عمولة المزود / الوكيل</span><strong className="small">{money(t.provider_commission)} / {money(t.agent_commission)}</strong></div>
-        <div className="tile"><span className="muted">المزود</span><strong className="small">{t.provider}</strong><small className="muted mono" dir="ltr">{t.provider_ref ?? '—'}</small></div>
+      <BackLink to="/transactions">العمليات</BackLink>
+      <div className="page-header">
+        <div>
+          <div className="actions">
+            <h1 className="mono" dir="ltr">{t.public_ref}</h1>
+            <Badge status={t.status} large />
+          </div>
+          <p className="muted">
+            {t.service}{t.product && <> · {t.product}</>} — <Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link>
+            {open && <> · {money(t.amount + t.customer_fee)} محجوزة من محفظة الوكيل</>}
+          </p>
+        </div>
+        {canDispute && <div className="actions"><button className="btn" onClick={() => setDisputing(true)}><Icon name="ticket" size={16} />فتح شكوى</button></div>}
       </div>
-      <div className="grid-2">
-        <Card title="تفاصيل">
-          <dl className="kv">
-            <dt>رقم العميل</dt><dd className="mono" dir="ltr">{t.billing_account_masked}</dd>
-            <dt>رد المزود</dt><dd>{t.provider_code ?? '—'} {t.provider_message ?? ''}</dd>
-            <dt>مرجع الاستعلام</dt><dd className="mono">{t.inquiry_ref ?? '—'}</dd>
-            <dt>مرات الاستعلام عن الحالة</dt><dd>{t.status_checks}{t.next_check_at && ` — التالي ${date(t.next_check_at)}`}</dd>
-            <dt>بدأت</dt><dd>{date(t.created_at)}</dd>
-            <dt>انتهت</dt><dd>{date(t.completed_at)}</dd>
-          </dl>
-        </Card>
-        <Card title="مسار الحالة">
-          <ol className="timeline">
-            {t.events.map((e) => (
-              <li key={e.id}><Badge status={e.to_status} /> <small className="muted">{date(e.created_at)} — {e.actor_type}</small>{e.note && <div className="small">{e.note}</div>}</li>
-            ))}
-          </ol>
-        </Card>
-      </div>
-      <Card title="القيود المحاسبية">
-        {t.ledger.length === 0 ? <Empty /> : (
-          <table className="table compact">
-            <thead><tr><th>القيد</th><th>النوع</th><th>الحساب</th><th>مدين</th><th>دائن</th></tr></thead>
-            <tbody>
-              {t.ledger.map((l, i) => (
-                <tr key={i}><td>{l.entry_id}</td><td className="mono">{l.entry_type}</td><td>{l.account_name}</td>
-                  <td>{l.direction === 'D' ? money(l.amount) : ''}</td><td>{l.direction === 'C' ? money(l.amount) : ''}</td></tr>
+
+      {activeDispute && (
+        <div className="alert warn"><Icon name="ticket" /><span>فيه شكوى مفتوحة على العملية دي — <Link to={`/disputes/${activeDispute.id}`}>شكوى #{activeDispute.id}</Link> ({statusLabel(activeDispute.status)})</span></div>
+      )}
+      {t.riskEvents.length > 0 && (
+        <div className="alert info"><Icon name="radar" /><span>
+          نبّهت عليها قواعد المخاطر: {t.riskEvents.map((r) => `${r.detail}${r.reviewed_at ? ' (اتراجعت)' : ''}`).join(' · ')} — <Link to="/risk">التنبيهات</Link>
+        </span></div>
+      )}
+
+      <div className={resolvable ? 'split' : ''}>
+        <div>
+          <Card>
+            <dl className="facts">
+              <div><dt>المبلغ</dt><dd>{money(t.amount)}</dd></div>
+              <div><dt>رسوم العميل</dt><dd>{money(t.customer_fee)}</dd></div>
+              <div><dt>عمولة الوكيل</dt><dd>{money(t.agent_commission)}</dd></div>
+              <div><dt>عمولة المزود</dt><dd>{money(t.provider_commission)}</dd></div>
+              <div><dt>رقم العميل</dt><dd className="mono" dir="ltr">{t.billing_account_masked}</dd></div>
+              <div><dt>المزود</dt><dd>{t.provider}</dd></div>
+              <div><dt>مرجع المزود</dt><dd className="mono" dir="ltr">{t.provider_ref ?? '—'}</dd></div>
+              <div><dt>رد المزود</dt><dd>{t.provider_code ?? '—'} {t.provider_message ?? ''}</dd></div>
+              <div><dt>مرجع الاستعلام</dt><dd className="mono">{t.inquiry_ref ?? '—'}</dd></div>
+              <div><dt>متابعات الحالة</dt><dd>{count(t.status_checks)}{t.next_check_at && <span className="cell-sub">التالية {date(t.next_check_at)}</span>}</dd></div>
+              <div><dt>بدأت</dt><dd>{date(t.created_at)}</dd></div>
+              <div><dt>انتهت</dt><dd>{date(t.completed_at)}</dd></div>
+              {t.product_code && <div><dt>الفئة</dt><dd>{t.product}<span className="cell-sub mono">{t.product_code}</span></dd></div>}
+            </dl>
+          </Card>
+
+          {t.receipt && (
+            <Card title="بيانات الكارت">
+              <dl className="facts">
+                {Object.entries(t.receipt).map(([k, v]) => <div key={k}><dt>{RECEIPT_LABEL[k] ?? k}</dt><dd className="mono" dir="ltr">{v}</dd></div>)}
+              </dl>
+              <p className="muted small">الرقم الكامل متشفر وبيظهر للوكيل اللي باع بس (للطباعة للعميل). الموظفين بيشوفوا آخر 4 أرقام عشان المطابقة مع المزود.</p>
+            </Card>
+          )}
+
+          {t.disputes.length > 0 && (
+            <section className="card flush">
+              <div className="card-head"><h2>الشكاوى</h2></div>
+              <table className="table compact">
+                <tbody>
+                  {t.disputes.map((d) => (
+                    <tr key={d.id}><td><Link className="link strong" to={`/disputes/${d.id}`}>#{d.id}</Link></td><td>{REASON[d.reason] ?? d.reason}</td><td><Badge status={d.status} /></td><td>{date(d.created_at)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          <Card title="اللي حصل خطوة بخطوة">
+            <ol className="timeline">
+              {t.events.map((e) => (
+                <li key={e.id}>
+                  <span className="tl-rail"><span className={`tl-dot ${statusTone(e.to_status)}`} /><span className="tl-line" /></span>
+                  <div className="tl-body">
+                    <strong>{statusLabel(e.to_status)}</strong>
+                    <small className="muted">{date(e.created_at)} · {ACTOR[e.actor_type] ?? e.actor_type}</small>
+                    {e.note && <span className="small">{e.note}</span>}
+                  </div>
+                </li>
               ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-      {resolving && <ResolveModal id={t.id} onClose={() => setResolving(false)} onDone={() => { setResolving(false); void reload(); }} />}
+            </ol>
+          </Card>
+
+          <section className="card flush">
+            <div className="card-head"><h2>القيود المحاسبية</h2></div>
+            {t.ledger.length === 0 ? <div className="empty">لا توجد قيود</div> : (
+              <table className="table compact">
+                <thead><tr><th>القيد</th><th>النوع</th><th>الحساب</th><th className="end">مدين</th><th className="end">دائن</th></tr></thead>
+                <tbody>
+                  {t.ledger.map((l, i) => (
+                    <tr key={i}><td>{l.entry_id}</td><td className="mono">{l.entry_type}</td><td>{l.account_name}</td>
+                      <td className="end">{l.direction === 'D' ? money(l.amount) : ''}</td><td className="end">{l.direction === 'C' ? money(l.amount) : ''}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        </div>
+        {resolvable && <ResolvePanel t={t} onDone={() => void reload()} />}
+      </div>
+      {disputing && <OpenDisputeModal publicRef={t.public_ref} onClose={() => setDisputing(false)} />}
     </>
   );
 }
 
-function ResolveModal({ id, onClose, onDone }: { id: number; onClose: () => void; onDone: () => void }) {
+function ResolvePanel({ t, onDone }: { t: TxDetail; onDone: () => void }) {
   const [outcome, setOutcome] = useState<'SUCCESS' | 'FAILED'>('SUCCESS');
   const [providerRef, setProviderRef] = useState('');
   const [note, setNote] = useState('');
   const { busy, error, run } = useAction();
+  const total = money(t.amount + t.customer_fee);
   return (
-    <Modal title="حسم العملية يدويًا" onClose={onClose}>
-      <div className="alert warn">⚠️ اعمل كده بس بعد تأكيد مكتوب من المزود. «ناجحة» = الفلوس تروح للمزود. «فاشلة» = الفلوس ترجع لمحفظة الوكيل.</div>
-      <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await post(`/admin/transactions/${id}/resolve`, { outcome, providerRef: providerRef || undefined, note }); onDone(); }); }}>
-        <Field label="النتيجة حسب المزود">
-          <select value={outcome} onChange={(e) => setOutcome(e.target.value as 'SUCCESS' | 'FAILED')}>
-            <option value="SUCCESS">ناجحة عند المزود</option><option value="FAILED">فاشلة / لم تصل للمزود</option>
-          </select>
+    <section className="card strong" aria-labelledby="resolve-title">
+      <h2 id="resolve-title" style={{ marginBottom: 8 }}>حسم العملية يدويًا</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {t.status === 'MANUAL_REVIEW' ? `المزود ما ردش بعد ${count(t.status_checks)} محاولة.` : 'العملية لسه قيد التأكيد.'} قبل ما تختار، كلّم المزود واتأكد من حالة العملية عنده.
+      </p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        const label = outcome === 'SUCCESS' ? 'نجحت عند المزود' : `ما وصلتش — ${total} ترجع للوكيل`;
+        if (!window.confirm(`تأكيد: ${label}؟\nالقرار نهائي وبيتسجّل باسمك.`)) return;
+        void run(async () => { await post(`/admin/transactions/${t.id}/resolve`, { outcome, providerRef: providerRef || undefined, note }); onDone(); });
+      }}>
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="sr-only">النتيجة حسب المزود</legend>
+          <label className="choice">
+            <input type="radio" name="outcome" checked={outcome === 'SUCCESS'} onChange={() => setOutcome('SUCCESS')} />
+            <span><strong>نجحت عند المزود</strong><small>المبلغ يروح للمزود، والوكيل ياخد عمولته</small></span>
+          </label>
+          <label className="choice">
+            <input type="radio" name="outcome" checked={outcome === 'FAILED'} onChange={() => setOutcome('FAILED')} />
+            <span><strong>ما وصلتش للمزود</strong><small>الـ {total} ترجع لمحفظة الوكيل كاملة</small></span>
+          </label>
+        </fieldset>
+        {outcome === 'SUCCESS' && <Field label="رقم المرجع عند المزود"><input dir="ltr" value={providerRef} onChange={(e) => setProviderRef(e.target.value)} /></Field>}
+        <Field label="سبب القرار (إجباري)" hint="مثلاً: اتصلت بدعم المزود وأكدوا — تذكرة رقم …">
+          <textarea required minLength={5} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
-        <Field label="مرجع المزود (لو ناجحة)"><input dir="ltr" value={providerRef} onChange={(e) => setProviderRef(e.target.value)} /></Field>
-        <Field label="ملاحظة (إلزامي)" hint="مثلاً: تم التأكيد مع دعم المزود — تذكرة رقم …"><textarea required minLength={5} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         <ErrorBox error={error} />
-        <button className="btn primary" disabled={busy}>تأكيد</button>
+        <button className="btn primary lg wide" disabled={busy}>{outcome === 'SUCCESS' ? 'تأكيد: نجحت عند المزود' : 'تأكيد: رجّع الفلوس للوكيل'}</button>
+        <p className="muted small" style={{ marginBottom: 0 }}>القرار نهائي وبيتسجّل في سجل التدقيق باسمك ومعاه السبب.</p>
       </form>
-    </Modal>
+    </section>
   );
 }
 
@@ -243,7 +365,7 @@ export function ProvidersPage() {
   return (
     <>
       <PageHeader title="المزودين" subtitle="الرصيد المقدم عند كل مزود (Float) وبيانات الربط"
-        actions={can('providers.manage') && <button className="btn primary" onClick={() => setEditing({})}>＋ مزود</button>} />
+        actions={can('providers.manage') && <button className="btn primary" onClick={() => setEditing({})}><Icon name="plus" size={16} />مزود</button>} />
       <ErrorBox error={providers.error ?? act.error} />
       <Card>
         <table className="table">
@@ -253,13 +375,13 @@ export function ProvidersPage() {
               <tr key={p.id}>
                 <td>{p.name}</td><td className="mono">{p.code}</td>
                 <td className="small"><span className="mono">{p.adapter}</span> • مهلة {p.timeout_ms / 1000} ث<br />
-                  {p.has_credentials ? <span className="pos">✓ بيانات الربط متسجلة</span> : <span className="neg">⚑ بيانات الربط مش متسجلة</span>}</td>
-                <td className={p.lowFloat ? 'neg' : ''}>{money(p.floatBalance)}{p.lowFloat && ' ⚑ قليل'}<br /><small className="muted">تنبيه تحت {money(p.low_float_alert)}</small></td>
+                  {p.has_credentials ? <span className="pos"><Icon name="check" size={14} /> بيانات الربط متسجلة</span> : <span className="neg"><Icon name="flag" size={14} /> بيانات الربط مش متسجلة</span>}</td>
+                <td className={p.lowFloat ? 'neg' : ''}>{money(p.floatBalance)}{p.lowFloat && <> <Badge status="LOW" /></>}<br /><small className="muted">تنبيه تحت {money(p.low_float_alert)}</small></td>
                 <td><Badge status={p.status} /></td>
                 <td className="row-actions">
                   {can('providers.fund_request') && <button className="btn sm" onClick={() => setFunding(p)}>تمويل</button>}
                   {can('providers.manage') && <button className="btn sm ghost" onClick={() => setEditing({ p })}>إعدادات</button>}
-                  {can('providers.manage') && <button className="btn sm ghost" onClick={() => setCreds(p)}>🔑 بيانات الربط</button>}
+                  {can('providers.manage') && <button className="btn sm ghost" onClick={() => setCreds(p)}><Icon name="key" size={14} />بيانات الربط</button>}
                   {can('providers.manage') && (
                     <button className="btn sm ghost" disabled={act.busy} onClick={() => {
                       const next = p.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
@@ -382,7 +504,7 @@ function CredentialsModal({ p, onClose, onDone }: { p: Provider; onClose: () => 
             <Field label="القيمة"><input dir="ltr" type="password" autoComplete="new-password" value={r.v} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))} /></Field>
           </div>
         ))}
-        <button type="button" className="link" onClick={() => setRows([...rows, { k: '', v: '' }])}>＋ مفتاح تاني</button>
+        <button type="button" className="link" onClick={() => setRows([...rows, { k: '', v: '' }])}>+ مفتاح تاني</button>
         <ErrorBox error={error} />
         <div style={{ marginTop: 12 }}><button className="btn primary" disabled={busy}>حفظ وتشفير</button></div>
       </form>

@@ -1,6 +1,6 @@
-import '@fontsource/cairo/400.css';
-import '@fontsource/cairo/600.css';
-import '@fontsource/cairo/700.css';
+import '@fontsource/ibm-plex-sans-arabic/400.css';
+import '@fontsource/ibm-plex-sans-arabic/600.css';
+import '@fontsource/ibm-plex-sans-arabic/700.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
@@ -16,6 +16,7 @@ import { AdjustmentsPage, ReportsPage } from './pages/Finance';
 import { MyAccountPage } from './pages/Account';
 import './styles.css';
 import { DemoSmsPage } from './pages/DemoSms';
+import { DisputeDetailPage, DisputesPage, ReconRunPage, ReconciliationPage, RiskPage } from './pages/Control';
 
 function Guard({ perm, children }: { perm: string; children: React.ReactNode }) {
   const { can } = useAuth();
@@ -39,6 +40,11 @@ function App() {
         <Route path="topups" element={<Guard perm="topups.view"><TopupsPage /></Guard>} />
         <Route path="providers" element={<Guard perm="providers.view"><ProvidersPage /></Guard>} />
         <Route path="services" element={<Guard perm="services.view"><ServicesPage /></Guard>} />
+        <Route path="disputes" element={<Guard perm="disputes.view"><DisputesPage /></Guard>} />
+        <Route path="disputes/:id" element={<Guard perm="disputes.view"><DisputeDetailPage /></Guard>} />
+        <Route path="risk" element={<Guard perm="risk.view"><RiskPage /></Guard>} />
+        <Route path="reconciliation" element={<Guard perm="reconciliation.view"><ReconciliationPage /></Guard>} />
+        <Route path="reconciliation/:id" element={<Guard perm="reconciliation.view"><ReconRunPage /></Guard>} />
         <Route path="adjustments" element={<Guard perm="adjustments.request"><AdjustmentsPage /></Guard>} />
         <Route path="reports" element={<Guard perm="reports.view"><ReportsPage /></Guard>} />
         <Route path="account" element={<MyAccountPage />} />

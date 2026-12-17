@@ -26,6 +26,8 @@ export async function createApp() {
   app.setGlobalPrefix('api');
   app.set('trust proxy', e.TRUST_PROXY); // عدد الـ proxies قدام السيرفر (عشان IP الحقيقي)
   app.disable('x-powered-by');
+  // كشف المزود للتسوية بس هو اللي مسموح يبقى كبير (لحد 200 ألف سطر) — باقي الـ API حده 32kb
+  app.use('/api/admin/reconciliation/runs', express.json({ limit: '12mb' }));
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS

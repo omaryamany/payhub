@@ -27,7 +27,7 @@ export function AdjustmentsPage() {
   return (
     <>
       <PageHeader title="تسويات المحافظ" subtitle="إضافة أو خصم يدوي من محفظة وكيل — لازم موظف تاني يوافق، وكل تسوية بتتقيد في الحسابات"
-        actions={can('adjustments.request') && <button className="btn primary" onClick={() => setCreating(true)}>＋ طلب تسوية</button>} />
+        actions={can('adjustments.request') && <button className="btn primary" onClick={() => setCreating(true)}>+ طلب تسوية</button>} />
       <ErrorBox error={error} />
       <Card>
         <div className="tabs" role="tablist">
@@ -44,7 +44,7 @@ export function AdjustmentsPage() {
                 <tr key={a.id}>
                   <td>{a.id}</td>
                   <td><Link to={`/agents/${a.agent_id}`}>{a.shop_name}</Link><br /><small className="muted mono">{a.agent_code}</small></td>
-                  <td>{a.direction === 'CREDIT' ? <span className="pos">إضافة ＋</span> : <span className="neg">خصم −</span>}</td>
+                  <td>{a.direction === 'CREDIT' ? <span className="pos">إضافة +</span> : <span className="neg">خصم −</span>}</td>
                   <td className={a.direction === 'CREDIT' ? 'pos' : 'neg'}>{money(a.amount)}</td>
                   <td className="small">{a.reason}{a.transaction_ref && <><br /><small className="muted mono" dir="ltr">{a.transaction_ref}</small></>}</td>
                   <td className="small">{a.requested_by_name}<br /><small className="muted">{date(a.created_at)}</small></td>
@@ -167,8 +167,8 @@ export function ReportsPage() {
     <>
       <PageHeader title="التقارير" subtitle="ملخص العمليات والأرباح لأي فترة (بتوقيت القاهرة، أقصى مدة 93 يوم)"
         actions={can('reports.export') && <>
-          <button className="btn" disabled={exp.busy} onClick={() => void exp.run(() => download(`/admin/reports/summary.csv${qs(applied)}`))}>⇩ تصدير الملخص</button>
-          <button className="btn" disabled={exp.busy} onClick={() => void exp.run(() => download(`/admin/reports/transactions.csv${qs({ from: applied.from, to: applied.to })}`))}>⇩ تصدير العمليات</button>
+          <button className="btn" disabled={exp.busy} onClick={() => void exp.run(() => download(`/admin/reports/summary.csv${qs(applied)}`))}>تصدير الملخص</button>
+          <button className="btn" disabled={exp.busy} onClick={() => void exp.run(() => download(`/admin/reports/transactions.csv${qs({ from: applied.from, to: applied.to })}`))}>تصدير العمليات</button>
         </>} />
       <div className="filters-row">
         <div className="seg">

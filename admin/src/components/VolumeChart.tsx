@@ -55,7 +55,7 @@ export function VolumeChart({ points, range, label = 'حجم العمليات ا
             return (
               <g key={d.day} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
                 <rect x={padL + band * i} y={padT} width={band} height={H - padT - padB} fill="transparent" />
-                {hgt > 0 && <path d={columnPath(cx - barW / 2, top, barW, hgt)} className={`bar ${hover === i ? 'on' : ''}`} />}
+                {hgt > 0 && <path d={columnPath(cx - barW / 2, top, barW, hgt)} className={`bar${i === days.length - 1 ? ' last' : ''}${hover === i ? ' on' : ''}`} />}
                 {(days.length <= 7 || i % (days.length <= 14 ? 2 : step) === 0) && (
                   <text x={cx} y={H - 8} textAnchor="middle" className="axis">{d.day.slice(5)}</text>
                 )}

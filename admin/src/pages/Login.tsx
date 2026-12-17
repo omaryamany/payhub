@@ -2,7 +2,23 @@ import QRCode from 'qrcode';
 import { useEffect, useState, type FormEvent } from 'react';
 import { post } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { Icon } from '../components/Icon';
 import { ErrorBox, Field, useAction } from '../components/ui';
+
+/** الجانب الغامق في شاشة الدخول — بيفكّر الموظف هو بيدخل على إيه */
+function LoginSide() {
+  return (
+    <aside className="login-side">
+      <div className="brand"><span className="brand-mark"><Icon name="bolt" size={18} /></span>PayHub</div>
+      <h1>كل جنيه في المنظومة متسجّل، ومتوازن، وليه صاحب.</h1>
+      <ul>
+        <li><Icon name="shield" />دخول بكلمة سر وكود تحقق من موبايلك</li>
+        <li><Icon name="users" />أي حركة فلوس محتاجة موافقة شخصين</li>
+        <li><Icon name="book" />كل قرار بيتسجّل في سجل تدقيق ما يتعدلش</li>
+      </ul>
+    </aside>
+  );
+}
 
 type Step =
   | { kind: 'password' }
@@ -47,9 +63,11 @@ export function LoginPage() {
 
   return (
     <div className="login-wrap">
+      <LoginSide />
+      <div className="login-main">
       <div className="login-card">
-        <div className="brand big">PayHub</div>
-        <p className="muted">لوحة إدارة منظومة الشحن والدفع</p>
+        <h2>{step.kind === 'password' ? 'دخول لوحة الإدارة' : step.kind === 'setup' ? 'فعّل التحقق الثنائي' : 'كود التحقق'}</h2>
+        <p className="muted">{step.kind === 'password' ? 'ادخل ببريد الشغل وكلمة السر.' : 'خطوة تانية عشان نتأكد إنه إنت.'}</p>
 
         {step.kind === 'password' && (
           <form onSubmit={submitPassword}>
@@ -60,7 +78,7 @@ export function LoginPage() {
               <input type="password" dir="ltr" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>
             <ErrorBox error={error} />
-            <button className="btn primary wide" disabled={busy}>{busy ? 'جاري التحقق…' : 'متابعة'}</button>
+            <button className="btn primary lg wide" disabled={busy}>{busy ? 'جاري التحقق…' : 'متابعة'}</button>
           </form>
         )}
 
@@ -68,7 +86,6 @@ export function LoginPage() {
           <form onSubmit={submitCode}>
             {step.kind === 'setup' ? (
               <div className="setup-2fa">
-                <h3>تفعيل التحقق الثنائي (إلزامي)</h3>
                 <ol>
                   <li>نزّل تطبيق Google Authenticator أو Microsoft Authenticator</li>
                   <li>امسح الكود ده من التطبيق</li>
@@ -90,10 +107,11 @@ export function LoginPage() {
               />
             </Field>
             <ErrorBox error={error} />
-            <button className="btn primary wide" disabled={busy || code.length !== 6}>{busy ? 'جاري التحقق…' : 'دخول'}</button>
+            <button className="btn primary lg wide" disabled={busy || code.length !== 6}>{busy ? 'جاري التحقق…' : 'دخول'}</button>
             <button type="button" className="btn ghost wide" onClick={() => { setStep({ kind: 'password' }); setCode(''); }}>رجوع</button>
           </form>
         )}
+      </div>
       </div>
     </div>
   );
@@ -119,6 +137,8 @@ export function ChangePasswordPage() {
 
   return (
     <div className="login-wrap">
+      <LoginSide />
+      <div className="login-main">
       <form className="login-card" onSubmit={submit}>
         <h2>غيّر كلمة السر المؤقتة</h2>
         <p className="muted">12 حرف على الأقل، فيها حروف وأرقام. بعد التغيير هتدخل من جديد.</p>
@@ -126,8 +146,9 @@ export function ChangePasswordPage() {
         <Field label="كلمة السر الجديدة"><input type="password" dir="ltr" autoComplete="new-password" minLength={12} required value={next} onChange={(e) => setNext(e.target.value)} /></Field>
         <Field label="تأكيد كلمة السر"><input type="password" dir="ltr" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
         {error instanceof Error && error.message === 'mismatch' ? <div className="alert bad">كلمتين السر مش متطابقين</div> : <ErrorBox error={error} />}
-        <button className="btn primary wide" disabled={busy}>حفظ</button>
+        <button className="btn primary lg wide" disabled={busy}>حفظ</button>
       </form>
+      </div>
     </div>
   );
 }

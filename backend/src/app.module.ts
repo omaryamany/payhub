@@ -22,6 +22,10 @@ import { AdjustmentsService } from './modules/adjustments/adjustments.service';
 import { AdminsService } from './modules/admins/admins.service';
 import { ReportsService } from './modules/reports/reports.service';
 import { AgentApiController } from './modules/agent-api.controllers';
+import { AdminDisputesController, AdminReconciliationController, AdminRiskController } from './modules/ops-api.controllers';
+import { DisputesService } from './modules/disputes/disputes.service';
+import { ReconciliationService } from './modules/reconciliation/reconciliation.service';
+import { RiskService } from './modules/risk/risk.service';
 import { AgentsService } from './modules/agents/agents.service';
 import { AdminAuthService } from './modules/auth/admin-auth.service';
 import { AgentAuthService } from './modules/auth/agent-auth.service';
@@ -70,11 +74,13 @@ import { TopupsService } from './modules/topups/topups.service';
     DashboardController, AdminAgentsController, AdminTopupsController, AdminProvidersController, AdminServicesController,
     AdminTransactionsController, AdminLedgerController, AdminAuditController, AdminUsersController,
     AdminAdjustmentsController, AdminReportsController, AdminCatalogController, AdminProviderSetupController, AdminMySessionsController,
+    AdminRiskController, AdminDisputesController, AdminReconciliationController,
     AgentApiController,
   ],
   providers: [
     AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, TopupsService, ProvidersService,
     CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
+    RiskService, DisputesService, ReconciliationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError } from '../api/client';
+import { Icon, type IconName } from './Icon';
 
 // ------------------------------------------------------------------ formatting
 const egp = new Intl.NumberFormat('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -18,28 +20,43 @@ export const toPiasters = (egpText: string) => {
 };
 
 // ------------------------------------------------------------------ status
-const STATUS: Record<string, { label: string; tone: string }> = {
-  SUCCESS: { label: 'ناجحة', tone: 'good' },
-  FAILED: { label: 'فاشلة', tone: 'bad' },
-  HELD: { label: 'محجوزة', tone: 'warn' },
-  SENT: { label: 'مرسلة', tone: 'warn' },
-  UNKNOWN: { label: 'قيد التأكيد', tone: 'warn' },
-  MANUAL_REVIEW: { label: 'مراجعة يدوية', tone: 'bad' },
-  REVERSED: { label: 'مسترجعة', tone: 'muted' },
-  PENDING: { label: 'في الانتظار', tone: 'warn' },
-  APPROVED: { label: 'تمت الموافقة', tone: 'good' },
-  REJECTED: { label: 'مرفوض', tone: 'bad' },
-  ACTIVE: { label: 'مفعّل', tone: 'good' },
+const STATUS: Record<string, { label: string; tone: string; icon?: IconName }> = {
+  SUCCESS: { label: 'نجحت', tone: 'good', icon: 'check' },
+  FAILED: { label: 'فشلت · اترد المبلغ', tone: 'muted', icon: 'undo' },
+  HELD: { label: 'محجوزة', tone: 'warn', icon: 'clock' },
+  SENT: { label: 'اتبعتت للمزود', tone: 'warn', icon: 'clock' },
+  UNKNOWN: { label: 'قيد التأكيد', tone: 'warn', icon: 'clock' },
+  MANUAL_REVIEW: { label: 'محتاجة حل يدوي', tone: 'bad', icon: 'flag' },
+  REVERSED: { label: 'مسترجعة', tone: 'muted', icon: 'undo' },
+  PENDING: { label: 'في الانتظار', tone: 'warn', icon: 'clock' },
+  APPROVED: { label: 'اتوافق عليه', tone: 'good', icon: 'check' },
+  REJECTED: { label: 'مرفوض', tone: 'bad', icon: 'close' },
+  ACTIVE: { label: 'نشط', tone: 'good' },
   DISABLED: { label: 'موقوف', tone: 'muted' },
   SUSPENDED: { label: 'موقوف مؤقتًا', tone: 'bad' },
   CLOSED: { label: 'مقفول', tone: 'muted' },
-  PENDING_KYC: { label: 'في انتظار المراجعة', tone: 'warn' },
+  PENDING_KYC: { label: 'مستني مراجعة البيانات', tone: 'warn' },
   REVOKED: { label: 'ملغي', tone: 'muted' },
+  LOW: { label: 'رصيد قليل', tone: 'bad', icon: 'flag' },
+  // الشكاوى
+  OPEN: { label: 'جديدة', tone: 'bad', icon: 'flag' },
+  INVESTIGATING: { label: 'تحت التحقيق', tone: 'warn', icon: 'search' },
+  REFUND_PENDING: { label: 'رد مبلغ مستني موافقة', tone: 'warn', icon: 'clock' },
+  RESOLVED: { label: 'اتحلت', tone: 'good', icon: 'check' },
+  // المطابقة والمخاطر
+  MATCHED: { label: 'مطابق', tone: 'good', icon: 'check' },
+  MISMATCHES: { label: 'فيه اختلافات', tone: 'bad', icon: 'flag' },
+  RUNNING: { label: 'شغالة', tone: 'warn', icon: 'clock' },
+  BLOCK: { label: 'اتمنعت', tone: 'bad', icon: 'ban' },
+  FLAG: { label: 'تنبيه', tone: 'warn', icon: 'flag' },
 };
 
-export function Badge({ status }: { status: string }) {
+export const statusLabel = (status: string) => STATUS[status]?.label ?? status;
+export const statusTone = (status: string) => STATUS[status]?.tone ?? 'muted';
+
+export function Badge({ status, large }: { status: string; large?: boolean }) {
   const s = STATUS[status] ?? { label: status, tone: 'muted' };
-  return <span className={`badge ${s.tone}`}>{s.label}</span>;
+  return <span className={`badge ${s.tone}${large ? ' lg' : ''}`}>{s.icon && <Icon name={s.icon} />}{s.label}</span>;
 }
 
 // ------------------------------------------------------------------ layout bits
@@ -69,11 +86,15 @@ export function Card({ title, children, actions }: { title?: string; children: R
   );
 }
 
+export function BackLink({ to, children }: { to: string; children: ReactNode }) {
+  return <Link to={to} className="back-link"><Icon name="chevron" size={16} />{children}</Link>;
+}
+
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
   const msg = error instanceof ApiError ? error.message : 'حصل خطأ غير متوقع';
   const code = error instanceof ApiError ? error.code : '';
-  return <div className="alert bad" role="alert">{msg}{code && <small> ({code})</small>}</div>;
+  return <div className="alert bad" role="alert"><Icon name="alert" /><span>{msg}{code && <small> ({code})</small>}</span></div>;
 }
 
 export function Empty({ children = 'لا توجد بيانات' }: { children?: ReactNode }) {
@@ -91,7 +112,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="إغلاق">✕</button>
+          <button className="icon-btn" onClick={onClose} aria-label="إغلاق"><Icon name="close" /></button>
         </div>
         {children}
       </div>

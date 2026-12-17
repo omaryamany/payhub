@@ -4,6 +4,7 @@ import { Database } from '../../common/db/database';
 import type { Decision } from '../../common/db/types';
 import { Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
+import { syncDisputeOnAdjustment } from '../disputes/dispute-sync';
 import { agentWalletCode, LedgerService, SYS } from '../ledger/ledger.service';
 
 export interface AdjustmentInput {
@@ -81,6 +82,8 @@ export class AdjustmentsService {
           actorType: 'ADMIN', actorId: adminId, lines,
         });
       }
+      // لو التسوية دي رد مبلغ لشكوى: الشكوى تتقفل أو ترجع للتحقيق في نفس الـ transaction
+      await syncDisputeOnAdjustment(trx, id, approve, adminId);
       await this.audit.log({
         actorType: 'ADMIN', actorId: adminId, action: approve ? 'adjustment.approve' : 'adjustment.reject',
         targetType: 'wallet_adjustment', targetId: id, meta, data: { agentId: a.agent_id, direction: a.direction, amount: Number(a.amount) },
@@ -95,13 +98,14 @@ export class AdjustmentsService {
       .innerJoin('agents as a', 'a.id', 'w.agent_id')
       .innerJoin('admin_users as r', 'r.id', 'w.requested_by')
       .leftJoin('admin_users as d', 'd.id', 'w.decided_by')
-      .leftJoin('transactions as t', 't.id', 'w.transaction_id');
+      .leftJoin('transactions as t', 't.id', 'w.transaction_id')
+      .leftJoin('disputes as dp', 'dp.adjustment_id', 'w.id');
     if (q.status) query = query.where('w.status', '=', q.status);
     if (q.agentId) query = query.where('w.agent_id', '=', q.agentId);
     const [items, total] = await Promise.all([
       query.select([
         'w.id', 'w.agent_id', 'a.code as agent_code', 'a.shop_name', 'w.direction', 'w.amount', 'w.reason', 't.public_ref as transaction_ref',
-        'w.status', 'w.requested_by', 'r.full_name as requested_by_name', 'd.full_name as decided_by_name', 'w.decided_at', 'w.decision_note', 'w.created_at',
+        'w.status', 'w.requested_by', 'r.full_name as requested_by_name', 'd.full_name as decided_by_name', 'w.decided_at', 'w.decision_note', 'w.created_at', 'dp.id as dispute_id',
       ]).orderBy('w.id', 'desc').limit(q.pageSize).offset((q.page - 1) * q.pageSize).execute(),
       query.select((eb) => eb.fn.countAll<number>().as('c')).executeTakeFirstOrThrow(),
     ]);

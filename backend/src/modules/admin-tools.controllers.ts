@@ -41,31 +41,47 @@ const TxExportQuery = z.object({
 const RangeQuery = z.object({ from: date, to: date }).strict();
 
 const regex = z.string().trim().min(3).max(120);
+const description = z.string().trim().max(255);
+const icon = z.string().trim().regex(/^[a-z0-9_]+$/).max(60);
+const sortOrder = z.number().int().min(0).max(9999);
 const CreateCategory = z.object({
-  code: code(40), nameAr: z.string().trim().min(2).max(100), nameEn: z.string().trim().min(2).max(100),
-  icon: z.string().trim().regex(/^[a-z0-9_]+$/).max(60).optional(), sortOrder: z.number().int().min(0).max(9999).default(100),
+  code: code(40), parentId: z.number().int().positive().nullable().optional(),
+  nameAr: z.string().trim().min(2).max(100), nameEn: z.string().trim().min(2).max(100),
+  descriptionAr: description.optional(), icon: icon.optional(), sortOrder: sortOrder.default(100),
 }).strict();
 const UpdateCategory = nonEmpty({
+  parentId: z.number().int().positive().nullable().optional(),
   nameAr: z.string().trim().min(2).max(100).optional(), nameEn: z.string().trim().min(2).max(100).optional(),
-  icon: z.string().trim().regex(/^[a-z0-9_]+$/).max(60).nullable().optional(), sortOrder: z.number().int().min(0).max(9999).optional(),
+  descriptionAr: description.nullable().optional(), icon: icon.nullable().optional(), sortOrder: sortOrder.optional(),
   isActive: z.boolean().optional(),
 });
 const CreateService = z.object({
   code: code(50), categoryId: z.number().int().positive(),
-  nameAr: z.string().trim().min(2).max(150), nameEn: z.string().trim().min(2).max(150),
-  kind: z.enum(['TOPUP', 'BILL', 'VOUCHER']), requiresInquiry: z.boolean(),
+  nameAr: z.string().trim().min(2).max(150), nameEn: z.string().trim().min(2).max(150), descriptionAr: description.optional(),
+  kind: z.enum(['TOPUP', 'BILL', 'VOUCHER']), pricing: z.enum(['RANGE', 'PRODUCTS']).default('RANGE'), requiresInquiry: z.boolean(),
   inputLabelAr: z.string().trim().min(2).max(100), inputRegex: regex,
-  minAmount: money, maxAmount: money, customerFee: z.number().int().min(0).max(100_000).default(0),
-  sortOrder: z.number().int().min(0).max(9999).default(100),
-}).strict();
+  minAmount: money.optional(), maxAmount: money.optional(), customerFee: z.number().int().min(0).max(100_000).default(0),
+  sortOrder: sortOrder.default(100),
+}).strict().refine((b) => b.pricing === 'PRODUCTS' || (b.minAmount != null && b.maxAmount != null), { message: 'الحد الأدنى والأقصى مطلوبين للمبلغ المفتوح', path: ['minAmount'] });
 const UpdateService = nonEmpty({
   status: z.enum(['ACTIVE', 'DISABLED']).optional(), minAmount: money.optional(), maxAmount: money.optional(),
   customerFee: z.number().int().min(0).max(100_000).optional(),
   nameAr: z.string().trim().min(2).max(150).optional(), nameEn: z.string().trim().min(2).max(150).optional(),
+  descriptionAr: description.nullable().optional(), pricing: z.enum(['RANGE', 'PRODUCTS']).optional(),
   inputLabelAr: z.string().trim().min(2).max(100).optional(), inputRegex: regex.optional(),
-  sortOrder: z.number().int().min(0).max(9999).optional(), requiresInquiry: z.boolean().optional(),
+  sortOrder: sortOrder.optional(), requiresInquiry: z.boolean().optional(),
   categoryId: z.number().int().positive().optional(),
 });
+const CreateProduct = z.object({
+  code: code(50), nameAr: z.string().trim().min(2).max(120), nameEn: z.string().trim().min(2).max(120),
+  descriptionAr: description.optional(), price: money, sortOrder: sortOrder.default(100),
+}).strict();
+const UpdateProduct = nonEmpty({
+  nameAr: z.string().trim().min(2).max(120).optional(), nameEn: z.string().trim().min(2).max(120).optional(),
+  descriptionAr: description.nullable().optional(), price: money.optional(), sortOrder: sortOrder.optional(),
+  status: z.enum(['ACTIVE', 'DISABLED']).optional(),
+});
+const ProviderProductCode = z.object({ providerId: z.number().int().positive(), code: z.string().trim().max(80).nullable() }).strict();
 const RouteBody = z.object({
   providerId: z.number().int().positive(),
   providerServiceCode: z.string().trim().min(1).max(80),
@@ -176,6 +192,24 @@ export class AdminCatalogController {
   @Put('services/:id/routes') @Perm('services.manage')
   async route(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(RouteBody)) b: z.infer<typeof RouteBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
     await this.catalog.upsertRoute(a.id, id, b, m);
+    return { ok: true };
+  }
+
+  // ---- الفئات الثابتة (كروت / باقات)
+  @Post('services/:id/products') @Perm('services.manage')
+  createProduct(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(CreateProduct)) b: z.infer<typeof CreateProduct>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    return this.catalog.createProduct(a.id, id, b, m);
+  }
+
+  @Patch('products/:id') @Perm('services.manage')
+  async updateProduct(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(UpdateProduct)) b: z.infer<typeof UpdateProduct>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    await this.catalog.updateProduct(a.id, id, b, m);
+    return { ok: true };
+  }
+
+  @Put('products/:id/provider-code') @Perm('services.manage')
+  async productCode(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(ProviderProductCode)) b: z.infer<typeof ProviderProductCode>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    await this.catalog.setProviderProductCode(a.id, id, b.providerId, b.code || null, m);
     return { ok: true };
   }
 }

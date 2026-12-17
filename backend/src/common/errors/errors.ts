@@ -63,6 +63,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       const message = status === 429 ? 'محاولات كتير، حاول بعد شوية' : 'طلب غير صالح';
       return res.status(status).json({ error: { code, message } });
     }
+    // أخطاء body-parser (طلب أكبر من الحد أو JSON بايظ) بتيجي كـ Error عادي فيه status
+    const bp = exception as { type?: string; status?: number };
+    if (bp?.type === 'entity.too.large') {
+      return res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'حجم الطلب أكبر من المسموح' } });
+    }
+    if (bp?.type === 'entity.parse.failed' || bp?.type === 'encoding.unsupported' || bp?.type === 'charset.unsupported') {
+      return res.status(400).json({ error: { code: 'MALFORMED_BODY', message: 'البيانات المرسلة غير صحيحة' } });
+    }
 
     // خطأ غير متوقع: يتسجل كامل في اللوج، والمستخدم ياخد رسالة عامة بس (لا stack trace)
     this.log.error({ err: exception, reqId: req.id, path: req.path }, 'Unhandled error');

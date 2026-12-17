@@ -5,6 +5,7 @@ import type { CryptoService } from './common/crypto/crypto.service';
 import type { Database } from './common/db/database';
 import type { LedgerService } from './modules/ledger/ledger.service';
 import { seedDemo } from './demo-seed';
+import { seedDemoCatalog } from './demo-catalog';
 import { env, isDemo } from './config/env';
 import { ensureDbSetup, runMigrations } from './db-setup';
 
@@ -46,6 +47,11 @@ export async function firstRunSetup(
       await seedDemo(database, demo.crypto, demo.ledger);
     } catch (err) {
       log.error(`Demo seed failed: ${(err as Error).message}`);
+    }
+    try {
+      await seedDemoCatalog(database);
+    } catch (err) {
+      log.error(`Demo catalog seed failed: ${(err as Error).message}`);
     }
   }
 }

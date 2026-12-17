@@ -135,7 +135,8 @@ export interface ProvidersTable {
 }
 
 export interface ServiceCategoriesTable {
-  id: Generated<number>; code: string; name_ar: string; name_en: string; icon: string | null; sort_order: number; is_active: Bool;
+  id: Generated<number>; parent_id: number | null; code: string; name_ar: string; name_en: string; description_ar: string | null;
+  icon: string | null; sort_order: number; is_active: Bool;
 }
 
 export interface ServicesTable {
@@ -145,6 +146,9 @@ export interface ServicesTable {
   name_ar: string;
   name_en: string;
   kind: 'TOPUP' | 'BILL' | 'VOUCHER';
+  /** RANGE = مبلغ مفتوح بين حدين — PRODUCTS = فئات ثابتة (كروت/باقات) */
+  pricing: Generated<'RANGE' | 'PRODUCTS'>;
+  description_ar: string | null;
   requires_inquiry: Bool;
   input_label_ar: string;
   input_regex: string;
@@ -166,6 +170,21 @@ export interface ProviderServicesTable {
   priority: number;
   status: 'ACTIVE' | 'DISABLED';
 }
+
+export interface ServiceProductsTable {
+  id: Generated<number>;
+  service_id: number;
+  code: string;
+  name_ar: string;
+  name_en: string;
+  description_ar: string | null;
+  price: number;
+  status: 'ACTIVE' | 'DISABLED';
+  sort_order: number;
+  created_at: Generated<Date>;
+}
+
+export interface ProviderProductsTable { provider_id: number; product_id: number; provider_product_code: string | null }
 
 export interface TierCommissionsTable { tier_id: number; service_id: number; agent_bp: number; agent_fixed: number }
 
@@ -212,6 +231,7 @@ export interface TransactionsTable {
   agent_id: number;
   device_id: number;
   service_id: number;
+  product_id: number | null;
   provider_id: number;
   idempotency_key: string;
   request_hash: Buffer;
@@ -227,6 +247,8 @@ export interface TransactionsTable {
   provider_code: string | null;
   provider_message: string | null;
   inquiry_ref: string | null;
+  /** بيانات الإيصال من المزود (الرقم السري للكارت...) — JSON متشفر */
+  receipt_enc: Buffer | null;
   status_checks: Generated<number>;
   next_check_at: TsNull;
   created_at: Generated<Date>;
@@ -290,6 +312,117 @@ export interface ProviderFundingsTable {
   created_at: Generated<Date>;
 }
 
+// ------------------------------------------------------------------ المخاطر
+export type RiskRuleKind = 'AGENT_VELOCITY' | 'ACCOUNT_VELOCITY' | 'ACCOUNT_AMOUNT' | 'DUPLICATE' | 'LARGE_AMOUNT';
+export type RiskAction = 'BLOCK' | 'FLAG';
+export interface RiskRulesTable {
+  id: Generated<number>;
+  code: string;
+  kind: RiskRuleKind;
+  name_ar: string;
+  window_minutes: number;
+  max_count: number | null;
+  max_amount: number | null;
+  action: RiskAction;
+  is_active: Bool;
+  updated_by: number | null;
+  updated_at: Generated<Date>;
+}
+export interface RiskBlocklistTable {
+  id: Generated<number>;
+  account_hash: Buffer;
+  account_masked: string;
+  reason: string;
+  created_by: number;
+  created_at: Generated<Date>;
+  removed_by: number | null;
+  removed_at: TsNull;
+  removed_reason: string | null;
+  active_hash: ColumnType<Buffer | null, never, never>;
+}
+export interface RiskEventsTable {
+  id: Generated<number>;
+  rule_code: string;
+  action: RiskAction;
+  agent_id: number;
+  service_id: number;
+  transaction_id: number | null;
+  account_masked: string;
+  amount: number;
+  detail: string | null;
+  reviewed_by: number | null;
+  reviewed_at: TsNull;
+  review_note: string | null;
+  created_at: Generated<Date>;
+}
+
+// ------------------------------------------------------------------ الشكاوى
+export type DisputeStatus = 'OPEN' | 'INVESTIGATING' | 'REFUND_PENDING' | 'RESOLVED' | 'REJECTED';
+export type DisputeReason = 'NOT_RECEIVED' | 'WRONG_ACCOUNT' | 'WRONG_AMOUNT' | 'DUPLICATE' | 'OTHER';
+export interface DisputesTable {
+  id: Generated<number>;
+  transaction_id: number;
+  agent_id: number;
+  reason: DisputeReason;
+  description: string;
+  status: Generated<DisputeStatus>;
+  outcome: 'REFUND' | 'NO_ACTION' | null;
+  opened_by_type: 'AGENT' | 'ADMIN';
+  opened_by_id: number;
+  assigned_to: number | null;
+  adjustment_id: number | null;
+  resolution_note: string | null;
+  open_tx: ColumnType<number | null, never, never>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+  resolved_at: TsNull;
+}
+export interface DisputeEventsTable {
+  id: Generated<number>;
+  dispute_id: number;
+  actor_type: ActorType;
+  actor_id: number | null;
+  action: string;
+  note: string | null;
+  created_at: Generated<Date>;
+}
+
+// ------------------------------------------------------------------ التسوية مع المزود
+export type ReconIssue = 'MISSING_AT_PROVIDER' | 'MISSING_AT_US' | 'AMOUNT_MISMATCH' | 'STATUS_MISMATCH';
+export interface ReconciliationRunsTable {
+  id: Generated<number>;
+  provider_id: number;
+  business_date: ColumnType<Date | string, string, string>;
+  status: 'RUNNING' | 'MATCHED' | 'MISMATCHES' | 'FAILED';
+  source: 'UPLOAD' | 'PROVIDER_API';
+  file_name: string | null;
+  our_count: number;
+  our_total: number;
+  provider_count: number;
+  provider_total: number;
+  matched_count: number;
+  mismatch_count: number;
+  created_by: number | null;
+  started_at: Generated<Date>;
+  finished_at: TsNull;
+}
+export interface ReconciliationItemsTable {
+  id: Generated<number>;
+  run_id: number;
+  transaction_id: number | null;
+  public_ref: string | null;
+  provider_ref: string | null;
+  issue: ReconIssue;
+  our_amount: number | null;
+  provider_amount: number | null;
+  our_status: string | null;
+  provider_status: string | null;
+  resolved: Bool;
+  resolved_by: number | null;
+  resolved_at: TsNull;
+  resolution_note: string | null;
+}
+
 export interface AuditLogsTable {
   id: Generated<number>;
   actor_type: ActorType;
@@ -320,6 +453,15 @@ export interface DB {
   services: ServicesTable;
   provider_services: ProviderServicesTable;
   tier_commissions: TierCommissionsTable;
+  service_products: ServiceProductsTable;
+  provider_products: ProviderProductsTable;
+  risk_rules: RiskRulesTable;
+  risk_blocklist: RiskBlocklistTable;
+  risk_events: RiskEventsTable;
+  disputes: DisputesTable;
+  dispute_events: DisputeEventsTable;
+  reconciliation_runs: ReconciliationRunsTable;
+  reconciliation_items: ReconciliationItemsTable;
   ledger_accounts: LedgerAccountsTable;
   journal_entries: JournalEntriesTable;
   journal_lines: JournalLinesTable;
