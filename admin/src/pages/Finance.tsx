@@ -1,3 +1,5 @@
+import { ReportsOverview } from './ReportsOverview';
+import { CreditRequestsPanel } from './AgentControls';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { download, get, post, qs } from '../api/client';
@@ -66,6 +68,7 @@ export function AdjustmentsPage() {
         )}
         {data && <Pager page={page} pageSize={25} total={data.total} onPage={(p) => setParams({ status, page: String(p) })} />}
       </Card>
+      {(can('credit.request') || can('credit.approve')) && <CreditRequestsPanel />}
       {creating && <AdjustmentModal onClose={() => setCreating(false)} onDone={() => { setCreating(false); setParams({ status: 'PENDING' }); void reload(); }} />}
       {deciding && <DecideModal {...deciding} onClose={() => setDeciding(null)} onDone={() => { setDeciding(null); void reload(); }} />}
     </>
@@ -149,15 +152,22 @@ const PRESETS: { label: string; range: () => [string, string] }[] = [
   { label: 'آخر 30 يوم', range: () => [cairoDay(-29), cairoDay()] },
 ];
 
-const GROUPS: [string, string][] = [['day', 'باليوم'], ['service', 'بالخدمة'], ['provider', 'بالمزود'], ['agent', 'بالوكيل']];
+const GROUPS: [string, string, string][] = [
+  ['day', 'باليوم', 'اليوم'], ['hour', 'بالساعة', 'الساعة'], ['category', 'بالقسم', 'القسم'], ['service', 'بالخدمة', 'الخدمة'],
+  ['provider', 'بالمزود', 'المزود'], ['agent', 'بالوكيل', 'الوكيل'], ['tier', 'بالشريحة', 'الشريحة'], ['governorate', 'بالمحافظة', 'المحافظة'],
+];
 
 export function ReportsPage() {
   const { can } = useAuth();
   const [from, setFrom] = useState(cairoDay(-6));
   const [to, setTo] = useState(cairoDay());
   const [groupBy, setGroupBy] = useState('day');
+  const [view, setView] = useState<'overview' | 'details'>('overview');
   const [applied, setApplied] = useState({ from, to, groupBy });
-  const { data, error, loading } = useLoad(() => get<Report>(`/admin/reports/summary${qs(applied)}`), [applied.from, applied.to, applied.groupBy]);
+  const { data, error, loading } = useLoad(
+    () => (view === 'details' ? get<Report>(`/admin/reports/summary${qs(applied)}`) : Promise.resolve(null)),
+    [view, applied.from, applied.to, applied.groupBy],
+  );
   const exp = useAction();
   const t = data?.totals;
 
@@ -182,9 +192,14 @@ export function ReportsPage() {
           <button className="btn primary">عرض</button>
         </form>
       </div>
+      <div className="tabs page-tabs" role="tablist">
+        <button role="tab" aria-selected={view === 'overview'} className={view === 'overview' ? 'on' : ''} onClick={() => setView('overview')}>نظرة عامة</button>
+        <button role="tab" aria-selected={view === 'details'} className={view === 'details' ? 'on' : ''} onClick={() => setView('details')}>التفاصيل والأرباح</button>
+      </div>
       <ErrorBox error={error ?? exp.error} />
+      {view === 'overview' && <ReportsOverview from={applied.from} to={applied.to} />}
 
-      {t && (
+      {view === 'details' && t && (
         <div className="tiles">
           <Tile label="حجم العمليات الناجحة" value={money(t.amount)} sub={`${count(t.success)} عملية ناجحة من ${count(t.count)}`} />
           <Tile label="صافي ربح الشركة" value={money(t.net)} tone={t.net < 0 ? 'neg' : 'pos'} sub="عمولة المزود + الرسوم − عمولة الوكيل" />
@@ -193,14 +208,14 @@ export function ReportsPage() {
         </div>
       )}
 
-      {data && applied.groupBy === 'day' && data.rows.length > 1 && (
+      {view === 'details' && data && applied.groupBy === 'day' && data.rows.length > 1 && (
         <Card title="حجم العمليات الناجحة يوميًا">
           <VolumeChart points={data.rows.map((r) => ({ day: r.key, count: r.success, volume: r.amount }))} range={{ from: data.from, to: data.to }} label="حجم العمليات الناجحة يوميًا" />
         </Card>
       )}
 
-      <Card actions={
-        <div className="tabs" role="tablist">
+      {view === 'details' && <Card actions={
+        <div className="tabs wrap" role="tablist">
           {GROUPS.map(([k, l]) => (
             <button key={k} role="tab" aria-selected={groupBy === k} className={applied.groupBy === k ? 'on' : ''} onClick={() => { setGroupBy(k); apply(from, to, k); }}>{l}</button>
           ))}
@@ -211,13 +226,13 @@ export function ReportsPage() {
         {!!data?.rows.length && t && (
           <table className="table">
             <thead><tr>
-              <th>{GROUPS.find(([k]) => k === data.groupBy)?.[1].replace('بال', '').replace('باليوم', 'اليوم') || 'البند'}</th>
+              <th>{GROUPS.find(([k]) => k === data.groupBy)?.[2] ?? 'البند'}</th>
               <th>العمليات</th><th>ناجحة</th><th>فاشلة</th><th>الحجم</th><th>الرسوم</th><th>عمولة المزود</th><th>عمولة الوكيل</th><th>الصافي</th>
             </tr></thead>
             <tbody>
               {data.rows.map((r) => (
                 <tr key={r.key}>
-                  <td>{data.groupBy === 'day' ? <span className="mono">{r.key}</span> : <>{r.label}<br /><small className="muted mono">{r.key}</small></>}</td>
+                  <td>{data.groupBy === 'day' || data.groupBy === 'hour' ? <span className="mono">{r.label || r.key}</span> : <>{r.label}<br /><small className="muted mono">{r.key}</small></>}</td>
                   <td>{count(r.count)}</td><td>{count(r.success)}</td><td className={r.failed ? 'neg' : ''}>{count(r.failed)}</td>
                   <td>{money(r.amount)}</td><td>{money(r.fees)}</td><td>{money(r.providerCommission)}</td><td>{money(r.agentCommission)}</td>
                   <td className={r.net < 0 ? 'neg' : ''}><strong>{money(r.net)}</strong></td>
@@ -230,7 +245,7 @@ export function ReportsPage() {
             </tbody>
           </table>
         )}
-      </Card>
+      </Card>}
     </>
   );
 }

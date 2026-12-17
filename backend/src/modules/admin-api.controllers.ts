@@ -57,7 +57,10 @@ const DecisionBody = z.object({ note: z.string().max(255).optional() }).strict()
 
 const FundingBody = z.object({ amount: money, externalRef: z.string().trim().min(3).max(80), notes: z.string().max(255).optional() }).strict();
 const ProviderStatus = z.object({ status: z.enum(['ACTIVE', 'DISABLED']) }).strict();
-const ProviderCreds = z.object({ config: z.record(z.string().max(64), z.string().max(2048)) }).strict();
+const ProviderCreds = z.object({
+  config: z.record(z.string().max(64), z.string().max(2048)),
+  remove: z.array(z.string().max(64)).max(50).optional(),
+}).strict();
 
 const UpdateService = z.object({
   status: z.enum(['ACTIVE', 'DISABLED']).optional(), minAmount: money.optional(), maxAmount: money.optional(),
@@ -174,7 +177,7 @@ export class AdminProvidersController {
 
   @Put(':id/credentials') @HttpCode(204) @Perm('providers.manage')
   async creds(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(ProviderCreds)) b: z.infer<typeof ProviderCreds>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
-    await this.providers.setCredentials(a.id, id, b.config, m);
+    await this.providers.setCredentials(a.id, id, b, m);
   }
 
   @Get('fundings') @Perm('providers.view')

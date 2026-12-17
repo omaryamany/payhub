@@ -19,6 +19,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { to: '/agents', label: 'الوكلاء', perm: 'agents.view', icon: 'store', countKey: 'kyc' },
       { to: '/topups', label: 'شحن المحافظ', perm: 'topups.view', icon: 'wallet', countKey: 'topups' },
       { to: '/providers', label: 'المزودين', perm: 'providers.view', icon: 'server', countKey: 'fundings' },
+      { to: '/announcements', label: 'الإعلانات', perm: 'announcements.manage', icon: 'message' },
     ],
   },
   {
@@ -42,6 +43,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: '/services', label: 'الكتالوج والعمولات', perm: 'services.view', icon: 'grid' },
       { to: '/admins', label: 'المستخدمين', perm: 'admins.manage', icon: 'users' },
+      { to: '/sms', label: 'الرسائل (SMS)', perm: 'sms.view', icon: 'message' },
       ...(import.meta.env.VITE_DEMO === 'true' ? [{ to: '/demo-sms', label: 'رسائل SMS التجريبية', perm: 'agents.kyc', icon: 'message' as const }] : []),
     ],
   },

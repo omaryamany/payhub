@@ -9,6 +9,13 @@ import { LedgerService, providerFloatCode, SYS } from '../ledger/ledger.service'
 import { MockAdapter } from './adapters/mock.adapter';
 import type { ProviderAdapter, ProviderContext } from './adapters/provider-adapter';
 
+export interface ProviderSettingsPatch {
+  name?: string;
+  timeoutMs?: number;
+  lowFloatAlert?: number;
+  circuit?: { enabled?: boolean; windowMin?: number; minSample?: number; errorPct?: number; cooldownSec?: number };
+}
+
 export interface RouteCandidate {
   providerId: number;
   providerCode: string;
@@ -49,7 +56,8 @@ export class ProvidersService {
 
   /**
    * التوجيه: المزودين اللي بيقدموا الخدمة، مرتبين بالأولوية،
-   * بشرط المزود شغال ورصيده المقدم يكفي تكلفة العملية.
+   * بشرط المزود شغال، ورصيده المقدم يكفي تكلفة العملية،
+   * وقاطع الدائرة بتاعه مش مفتوح (يعني مش بيعمل timeouts كتير دلوقتي).
    */
   async route(serviceId: number, amount: number): Promise<RouteCandidate[]> {
     const rows = await this.database.db
@@ -64,6 +72,7 @@ export class ProvidersService {
       .where('ps.service_id', '=', serviceId)
       .where('ps.status', '=', 'ACTIVE')
       .where('p.status', '=', 'ACTIVE')
+      .where((eb) => eb.or([eb('p.circuit_open_until', 'is', null), eb('p.circuit_open_until', '<=', new Date())]))
       .orderBy('ps.priority')
       .execute();
     return rows
@@ -84,12 +93,19 @@ export class ProvidersService {
     const rows = await this.database.db
       .selectFrom('providers as p')
       .leftJoin('ledger_accounts as la', (j) => j.onRef('la.owner_id', '=', 'p.id').on('la.owner_type', '=', 'PROVIDER'))
-      .select(['p.id', 'p.code', 'p.name', 'p.adapter', 'p.status', 'p.timeout_ms', 'p.low_float_alert', 'la.balance'])
+      .select(['p.id', 'p.code', 'p.name', 'p.adapter', 'p.status', 'p.timeout_ms', 'p.low_float_alert', 'la.balance',
+        'p.circuit_enabled', 'p.circuit_open_until', 'p.reported_balance', 'p.reported_balance_at', 'p.last_test_at', 'p.last_test_ok'])
       .select(sql<number>`p.config_enc IS NOT NULL`.as('has_credentials'))
       .orderBy('p.id')
       .execute();
+    const now = new Date();
     return rows.map((r) => ({
       ...r,
+      circuit_enabled: Boolean(r.circuit_enabled),
+      circuitOpen: r.circuit_open_until != null && r.circuit_open_until > now,
+      reported_balance: r.reported_balance == null ? null : Number(r.reported_balance),
+      last_test_ok: r.last_test_ok == null ? null : Boolean(r.last_test_ok),
+      adapterLabel: this.adapters.get(r.adapter)?.label ?? r.adapter,
       has_credentials: Boolean(Number(r.has_credentials)),
       low_float_alert: Number(r.low_float_alert),
       floatBalance: Number(r.balance ?? 0),
@@ -99,6 +115,18 @@ export class ProvidersService {
 
   /** الـ adapters المسجلة في الكود — المزود الجديد لازم يستخدم واحد منهم */
   adapterNames() { return [...this.adapters.keys()]; }
+
+  /** وصف كل adapter: بيانات الربط المطلوبة وإيه اللي بيدعمه — الواجهة بتبني الفورم منه */
+  adapterInfo() {
+    return [...this.adapters.values()].map((a) => this.describe(a));
+  }
+
+  describe(a: ProviderAdapter) {
+    return {
+      name: a.name, label: a.label, fields: a.configFields,
+      supports: { test: !!a.testConnection, balance: !!a.balance, statement: !!a.statement, callback: !!a.parseCallback },
+    };
+  }
 
   async create(adminId: number, input: { code: string; name: string; adapter: string; timeoutMs: number; lowFloatAlert: number }, meta: RequestMeta) {
     if (!this.adapters.has(input.adapter)) throw Errors.badRequest('UNKNOWN_ADAPTER', 'نوع الربط ده مش متاح في النظام');
@@ -120,14 +148,22 @@ export class ProvidersService {
     }
   }
 
-  async updateSettings(adminId: number, id: number, p: { name?: string; timeoutMs?: number; lowFloatAlert?: number }, meta: RequestMeta) {
+  async updateSettings(adminId: number, id: number, p: ProviderSettingsPatch, meta: RequestMeta) {
     await this.database.tx(async (trx) => {
       const exists = await trx.selectFrom('providers').select('id').where('id', '=', id).forUpdate().executeTakeFirst();
       if (!exists) throw Errors.notFound('PROVIDER');
+      const c = p.circuit;
       await trx.updateTable('providers').set({
         ...(p.name != null ? { name: p.name } : {}),
         ...(p.timeoutMs != null ? { timeout_ms: p.timeoutMs } : {}),
-        ...(p.lowFloatAlert != null ? { low_float_alert: p.lowFloatAlert } : {}),
+        ...(p.lowFloatAlert != null ? { low_float_alert: p.lowFloatAlert, low_float_alerted_at: null } : {}),
+        ...(c?.enabled != null ? { circuit_enabled: c.enabled } : {}),
+        // إيقاف القاطع بيقفل الدائرة فورًا
+        ...(c?.enabled === false ? { circuit_open_until: null, circuit_since: new Date() } : {}),
+        ...(c?.windowMin != null ? { circuit_window_min: c.windowMin } : {}),
+        ...(c?.minSample != null ? { circuit_min_sample: c.minSample } : {}),
+        ...(c?.errorPct != null ? { circuit_error_pct: c.errorPct } : {}),
+        ...(c?.cooldownSec != null ? { circuit_cooldown_sec: c.cooldownSec } : {}),
       }).where('id', '=', id).execute();
       await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.update', targetType: 'provider', targetId: id, meta, data: { ...p } }, trx);
     });
@@ -141,13 +177,41 @@ export class ProvidersService {
     });
   }
 
-  /** بيانات دخول المزود بتتخزن مشفرة، وما بترجعش للواجهة أبدًا */
-  async setCredentials(adminId: number, id: number, config: Record<string, string>, meta: RequestMeta) {
+  /**
+   * بيانات دخول المزود بتتخزن مشفرة، وما بترجعش للواجهة أبدًا.
+   * دمج مش استبدال: الحقل الفاضي = سيب القيمة القديمة، و remove = امسح الحقل.
+   * أي مفتاح مش من حقول الـ adapter بيترفض، والحقول المطلوبة لازم تبقى موجودة بعد الدمج.
+   */
+  async setCredentials(adminId: number, id: number, input: { config: Record<string, string>; remove?: string[] }, meta: RequestMeta) {
     await this.database.tx(async (trx) => {
-      const enc = this.crypto.encrypt(JSON.stringify(config), 'providers.config');
-      const r = await trx.updateTable('providers').set({ config_enc: enc }).where('id', '=', id).executeTakeFirst();
-      if (Number(r.numUpdatedRows) === 0) throw Errors.notFound('PROVIDER');
-      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.credentials_updated', targetType: 'provider', targetId: id, meta, data: { keys: Object.keys(config) } }, trx);
+      const p = await trx.selectFrom('providers').select(['adapter', 'config_enc', 'timeout_ms']).where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!p) throw Errors.notFound('PROVIDER');
+      const fields = this.adapterFor(p.adapter).configFields;
+      const allowed = new Set(fields.map((f) => f.key));
+      const unknown = [...Object.keys(input.config), ...(input.remove ?? [])].filter((k) => !allowed.has(k));
+      if (unknown.length) throw Errors.badRequest('UNKNOWN_CONFIG_KEYS', 'حقول مش معروفة لنوع الربط ده', { keys: unknown });
+
+      const current = this.contextFor(p).config;
+      const next: Record<string, string> = { ...current };
+      const changed: string[] = [];
+      for (const [k, v] of Object.entries(input.config)) {
+        if (v.trim() === '') continue;
+        if (next[k] !== v) changed.push(k);
+        next[k] = v;
+      }
+      for (const k of input.remove ?? []) {
+        if (k in next) { delete next[k]; changed.push(k); }
+      }
+      const missing = fields.filter((f) => f.required && !next[f.key]).map((f) => f.key);
+      if (missing.length) throw Errors.badRequest('MISSING_CONFIG_KEYS', 'فيه حقول مطلوبة ناقصة', { keys: missing });
+
+      const enc = Object.keys(next).length ? this.crypto.encrypt(JSON.stringify(next), 'providers.config') : null;
+      await trx.updateTable('providers').set({ config_enc: enc }).where('id', '=', id).execute();
+      await trx.insertInto('provider_events').values({
+        provider_id: id, kind: 'CONFIG', ok: true, actor_type: 'ADMIN', actor_id: adminId,
+        message: changed.length ? `اتغير: ${changed.join('، ')}`.slice(0, 255) : 'من غير تغيير',
+      }).execute();
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'provider.credentials_updated', targetType: 'provider', targetId: id, meta, data: { changed, keys: Object.keys(next) } }, trx);
     });
   }
 

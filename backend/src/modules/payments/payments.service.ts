@@ -66,13 +66,20 @@ export class PaymentsService {
     const service = await this.loadService(serviceCode);
     this.validateAccount(service, billingAccount);
     if (!service.requires_inquiry) throw Errors.badRequest('INQUIRY_NOT_SUPPORTED', 'الخدمة دي مش محتاجة استعلام');
+    await this.agentAccess(agent.id, service.id);
 
-    const [route] = await this.providers.route(service.id, 0);
-    if (!route) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا');
+    const candidates = await this.providers.route(service.id, 0);
+    if (!candidates.length) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا');
 
-    const res = await withTimeout(route.ctx.timeoutMs, () =>
-      route.adapter.inquire(route.ctx, route.providerServiceCode, billingAccount),
-    ).catch(() => ({ ok: false as const, code: 'TIMEOUT', message: undefined }));
+    // الاستعلام مش بيحرك فلوس، فلو المزود الأول ما ردش بنجرب اللي بعده (أقصى 3)
+    let route = candidates[0]!;
+    let res: Awaited<ReturnType<typeof route.adapter.inquire>> = { ok: false, code: 'TIMEOUT' };
+    for (const c of candidates.slice(0, 3)) {
+      route = c;
+      res = await withTimeout(c.ctx.timeoutMs, () => c.adapter.inquire(c.ctx, c.providerServiceCode, billingAccount))
+        .catch(() => ({ ok: false as const, code: 'TIMEOUT', message: undefined }));
+      if (res.ok || res.code !== 'TIMEOUT') break;
+    }
     if (!res.ok || !res.amountDue) {
       throw Errors.badRequest('INQUIRY_FAILED', res.message ?? 'تعذر الاستعلام، حاول تاني', { providerCode: res.code });
     }
@@ -104,6 +111,7 @@ export class PaymentsService {
 
     const service = await this.loadService(input.serviceCode);
     this.validateAccount(service, input.billingAccount);
+    const access = await this.agentAccess(agent.id, service.id);
 
     // ---------- الفئة والمبلغ
     let product: { id: number; code: string; price: number } | null = null;
@@ -154,17 +162,17 @@ export class PaymentsService {
     const route = forcedProviderId ? candidates.find((c) => c.providerId === forcedProviderId) : candidates[0];
     if (!route) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا، حاول بعد شوية');
 
-    const tierCommission = await this.database.db
+    // العمولة الخاصة بالوكيل (لو متسجلة) بتغلب عمولة شريحته
+    const tierCommission = access.custom ?? await this.database.db
       .selectFrom('tier_commissions as tc')
       .innerJoin('agents as a', 'a.tier_id', 'tc.tier_id')
       .select(['tc.agent_bp', 'tc.agent_fixed'])
       .where('a.id', '=', agent.id)
       .where('tc.service_id', '=', service.id)
-      .executeTakeFirst();
+      .executeTakeFirst()
+      .then((t) => t && { bp: t.agent_bp, fixed: Number(t.agent_fixed) });
     const providerCommission = commissionOf(amount, route.commissionBp, route.commissionFixed);
-    const agentCommission = tierCommission
-      ? commissionOf(amount, tierCommission.agent_bp, Number(tierCommission.agent_fixed))
-      : 0;
+    const agentCommission = tierCommission ? commissionOf(amount, tierCommission.bp, tierCommission.fixed) : 0;
     if (agentCommission > providerCommission || providerCommission >= amount) {
       // خطأ إعدادات: الشركة هتخسر في كل عملية — نوقف بدل ما نخسر
       this.log.error({ serviceId: service.id, providerId: route.providerId }, 'Agent commission exceeds provider commission');
@@ -264,6 +272,7 @@ export class PaymentsService {
     // ---------- الخطوة 2: إرسال للمزود (برا الـ transaction — ما نمسكش أقفال أثناء نداء شبكة)
     await this.transition(txId, 'HELD', 'SENT');
     let result: PayResult;
+    const sentAt = Date.now();
     try {
       result = await withTimeout(route.ctx.timeoutMs, () =>
         route.adapter.pay(route.ctx, {
@@ -274,6 +283,10 @@ export class PaymentsService {
     } catch {
       result = { outcome: 'UNKNOWN', message: 'timeout' };
     }
+    // رد المزود الأولاني وزمنه — أساس حساب صحة المزود وقاطع الدائرة
+    await this.database.db.updateTable('transactions')
+      .set({ send_outcome: result.outcome, provider_latency_ms: Math.min(Date.now() - sentAt, 4_000_000_000) })
+      .where('id', '=', txId).execute();
 
     // ---------- الخطوة 3: إنهاء العملية حسب الرد
     if (result.outcome === 'SUCCESS') {
@@ -471,6 +484,14 @@ export class PaymentsService {
   }
 
   // ================================================================ helpers
+  /** الخدمة مقفولة على الوكيل ده؟ وهل ليه عمولة خاصة فيها؟ */
+  private async agentAccess(agentId: number, serviceId: number) {
+    const o = await this.database.db.selectFrom('agent_service_overrides').select(['is_blocked', 'agent_bp', 'agent_fixed'])
+      .where('agent_id', '=', agentId).where('service_id', '=', serviceId).executeTakeFirst();
+    if (o?.is_blocked) throw new AppError(403, 'SERVICE_BLOCKED', 'الخدمة دي مش متاحة لحسابك — كلّم الدعم');
+    return { custom: o && o.agent_bp != null ? { bp: o.agent_bp, fixed: Number(o.agent_fixed) } : null };
+  }
+
   private async loadService(code: string) {
     const s = await this.database.db.selectFrom('services').selectAll().where('code', '=', code).executeTakeFirst();
     if (!s || s.status !== 'ACTIVE') throw Errors.notFound('SERVICE');

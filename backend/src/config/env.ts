@@ -43,7 +43,15 @@ const schema = z.object({
   ADMIN_2FA_REQUIRED: z.enum(['true', 'false']).default('false'),
 
   SIGNATURE_MAX_SKEW_SEC: z.coerce.number().int().default(300),
-  SMS_DRIVER: z.enum(['console', 'http']).default('console'),
+  // console = في اللوج بس (تطوير/تجريبي) — smsala = مزود حقيقي
+  SMS_DRIVER: z.enum(['console', 'smsala']).default('console'),
+  SMSALA_API_TOKEN: z.string().min(10).max(500).optional(),
+  // اسم المرسل (Sender ID) المعتمد من SMSala — حروف إنجليزي/أرقام لحد 11
+  SMSALA_SENDER_ID: z.string().regex(/^[A-Za-z0-9 .\-]{2,11}$/).optional(),
+  SMSALA_BASE_URL: z.string().url().default('https://api2.smsala.com'),
+  SMSALA_TIMEOUT_MS: z.coerce.number().int().min(2000).max(60_000).default(10_000),
+  // الدومين العام اللي المزود يبعت عليه تقارير الوصول (لو فاضي: ADMIN_ORIGIN)
+  PUBLIC_BASE_URL: z.string().url().optional(),
 
   // مسار ملفات لوحة الإدارة المبنية (admin/dist) — لو متحدد السيرفر بيخدمها من نفس الدومين
   ADMIN_STATIC_DIR: z.string().optional(),
@@ -74,6 +82,9 @@ export function env(): Env {
     throw new Error(`Invalid environment configuration:\n  ${issues.join('\n  ')}`);
   }
   const e = parsed.data;
+  if (e.SMS_DRIVER === 'smsala' && (!e.SMSALA_API_TOKEN || !e.SMSALA_SENDER_ID)) {
+    throw new Error('SMS_DRIVER=smsala needs SMSALA_API_TOKEN and SMSALA_SENDER_ID');
+  }
   if (e.NODE_ENV === 'production') {
     // TLS إجباري لأي قاعدة بيانات على الشبكة؛ نفس الجهاز (localhost) الاتصال ما بيخرجش منه
     if (e.DB_SSL !== 'true' && !isLocalHost(e.DB_HOST)) throw new Error('DB_SSL must be true in production (unless DB_HOST is localhost)');

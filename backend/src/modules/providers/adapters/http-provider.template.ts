@@ -1,5 +1,5 @@
 import type {
-  InquiryResult, PayRequest, PayResult, ProviderAdapter, ProviderContext, StatusResult,
+  ConfigField, InquiryResult, PayRequest, PayResult, ProviderAdapter, ProviderContext, StatusResult,
 } from './provider-adapter';
 import { ProviderTimeoutError, withTimeout } from './provider-adapter';
 
@@ -14,6 +14,11 @@ import { ProviderTimeoutError, withTimeout } from './provider-adapter';
  */
 export class HttpProviderTemplate implements ProviderAdapter {
   readonly name = 'http-template';
+  readonly label = 'قالب HTTP (مش مسجّل — للنسخ بس)';
+  readonly configFields: ConfigField[] = [
+    { key: 'baseUrl', label: 'عنوان الـ API', secret: false, required: true, hint: 'https://...' },
+    { key: 'apiKey', label: 'مفتاح API', secret: true, required: true },
+  ];
 
   async inquire(ctx: ProviderContext, serviceCode: string, billingAccount: string): Promise<InquiryResult> {
     const res = await this.call(ctx, '/bills/inquiry', { serviceCode, billingAccount });

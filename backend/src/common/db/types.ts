@@ -130,6 +130,19 @@ export interface ProvidersTable {
   status: 'ACTIVE' | 'DISABLED';
   timeout_ms: number;
   low_float_alert: number;
+  circuit_enabled: Bool;
+  circuit_window_min: Generated<number>;
+  circuit_min_sample: Generated<number>;
+  circuit_error_pct: Generated<number>;
+  circuit_cooldown_sec: Generated<number>;
+  circuit_open_until: TsNull;
+  circuit_since: TsNull;
+  reported_balance: number | null;
+  reported_balance_at: TsNull;
+  last_test_at: TsNull;
+  last_test_ok: ColumnType<boolean | null, boolean | number | null | undefined, boolean | number | null>;
+  last_test_message: string | null;
+  low_float_alerted_at: TsNull;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -199,6 +212,8 @@ export interface LedgerAccountsTable {
   currency: Generated<string>;
   balance: Generated<number>;
   allow_negative: Bool;
+  /** الآجل: أقصى مبلغ مسموح المحفظة تنزله تحت الصفر */
+  overdraft_limit: Generated<number>;
   version: Generated<number>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
@@ -250,6 +265,9 @@ export interface TransactionsTable {
   /** بيانات الإيصال من المزود (الرقم السري للكارت...) — JSON متشفر */
   receipt_enc: Buffer | null;
   status_checks: Generated<number>;
+  /** رد المزود وقت الإرسال (قبل أي استعلام لاحق) — لحساب صحة المزود */
+  send_outcome: 'SUCCESS' | 'FAILED' | 'UNKNOWN' | null;
+  provider_latency_ms: number | null;
   next_check_at: TsNull;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
@@ -438,6 +456,43 @@ export interface AuditLogsTable {
   created_at: Ts;
 }
 
+// ------------------------------------------------------------------ 006: التحكم في الوكلاء + صحة المزودين
+export interface AgentServiceOverridesTable {
+  agent_id: number; service_id: number; is_blocked: Bool; agent_bp: number | null; agent_fixed: number | null;
+  note: string | null; updated_by: number; updated_at: Generated<Date>;
+}
+export type DocumentKind = 'NATIONAL_ID_FRONT' | 'NATIONAL_ID_BACK' | 'COMMERCIAL_REGISTER' | 'TAX_CARD' | 'SHOP_PHOTO' | 'CONTRACT' | 'OTHER';
+export interface AgentDocumentsTable {
+  id: Generated<number>; agent_id: number; kind: DocumentKind; file_name: string; mime: string; size_bytes: number;
+  sha256: Buffer; content_enc: Buffer; uploaded_by: number; created_at: Generated<Date>;
+  deleted_at: TsNull; deleted_by: number | null; delete_reason: string | null;
+}
+export interface AgentCreditChangesTable {
+  id: Generated<number>; agent_id: number; old_limit: number; new_limit: number; reason: string;
+  status: Generated<'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>; requested_by: number; decided_by: number | null;
+  decided_at: TsNull; decision_note: string | null; created_at: Generated<Date>;
+}
+export type AnnouncementAudience = 'ALL' | 'TIER' | 'GOVERNORATE' | 'AGENTS';
+export interface AnnouncementsTable {
+  id: Generated<number>; title: string; body: string; level: 'INFO' | 'WARNING' | 'PROMO'; audience: AnnouncementAudience;
+  tier_id: number | null; governorate: string | null; starts_at: Ts; ends_at: TsNull; is_active: Bool;
+  created_by: number; created_at: Generated<Date>; updated_at: Generated<Date>;
+}
+export interface AnnouncementAgentsTable { announcement_id: number; agent_id: number }
+export interface AnnouncementReadsTable { announcement_id: number; agent_id: number; read_at: Generated<Date> }
+export type ProviderEventKind = 'TEST' | 'BALANCE' | 'CIRCUIT_OPEN' | 'CIRCUIT_CLOSE' | 'LOW_FLOAT' | 'FLOAT_OK' | 'CALLBACK' | 'CALLBACK_REJECTED' | 'CONFIG';
+export interface ProviderEventsTable {
+  id: Generated<number>; provider_id: number; kind: ProviderEventKind; ok: Bool; message: string | null;
+  actor_type: Generated<'SYSTEM' | 'ADMIN' | 'PROVIDER'>; actor_id: number | null; created_at: Generated<Date>;
+}
+
+export type SmsStatus = 'SENDING' | 'SUBMITTED' | 'FAILED' | 'DELIVERED' | 'UNDELIVERED' | 'EXPIRED' | 'REJECTED' | 'UNKNOWN';
+export interface SmsMessagesTable {
+  id: Generated<number>; provider: string; purpose: 'OTP' | 'PASSWORD' | 'TEST' | 'NOTICE'; phone_masked: string; phone_hash: Buffer;
+  status: Generated<SmsStatus>; provider_msg_id: string | null; error: string | null; parts: number | null; latency_ms: number | null;
+  created_at: Generated<Date>; updated_at: Generated<Date>;
+}
+
 export interface DB {
   roles: RolesTable;
   role_permissions: RolePermissionsTable;
@@ -471,6 +526,14 @@ export interface DB {
   provider_fundings: ProviderFundingsTable;
   wallet_adjustments: WalletAdjustmentsTable;
   audit_logs: AuditLogsTable;
+  agent_service_overrides: AgentServiceOverridesTable;
+  agent_documents: AgentDocumentsTable;
+  agent_credit_changes: AgentCreditChangesTable;
+  announcements: AnnouncementsTable;
+  announcement_agents: AnnouncementAgentsTable;
+  announcement_reads: AnnouncementReadsTable;
+  provider_events: ProviderEventsTable;
+  sms_messages: SmsMessagesTable;
 }
 
 export type Agent = Selectable<AgentsTable>;

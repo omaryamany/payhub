@@ -81,8 +81,7 @@ export function qs(params: Record<string, string | number | undefined | null>) {
   return s ? `?${s}` : '';
 }
 
-/** تنزيل ملف (CSV) بنفس التوثيق — الرابط العادي ما ينفعش لأن التوكن في الذاكرة مش في كوكي */
-export async function download(path: string, fallbackName = 'export.csv') {
+async function authedGet(path: string): Promise<Response> {
   let res = await raw('GET', path);
   if (res.status === 401 && accessToken && (await tryRefresh())) res = await raw('GET', path);
   if (!res.ok) {
@@ -90,6 +89,17 @@ export async function download(path: string, fallbackName = 'export.csv') {
     const { code = 'ERROR', message = 'حصل خطأ', ...details } = data?.error ?? {};
     throw new ApiError(res.status, code, message, details);
   }
+  return res;
+}
+
+/** ملف (صورة / PDF) كـ Blob بنفس التوثيق — للعرض جوه اللوحة */
+export async function fetchBlob(path: string): Promise<Blob> {
+  return (await authedGet(path)).blob();
+}
+
+/** تنزيل ملف (CSV) بنفس التوثيق — الرابط العادي ما ينفعش لأن التوكن في الذاكرة مش في كوكي */
+export async function download(path: string, fallbackName = 'export.csv') {
+  const res = await authedGet(path);
   const name = res.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? fallbackName;
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement('a');

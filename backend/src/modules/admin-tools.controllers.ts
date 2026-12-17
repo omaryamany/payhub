@@ -10,7 +10,7 @@ import { Meta, type RequestMeta } from '../common/http/request-meta';
 import { AdjustmentsService } from './adjustments/adjustments.service';
 import { CatalogService } from './catalog/catalog.service';
 import { ProvidersService } from './providers/providers.service';
-import { ReportsService } from './reports/reports.service';
+import { GROUP_BY, ReportsService } from './reports/reports.service';
 
 // ---------------------------------------------------------------- schemas
 const money = z.number().int().positive().max(100_000_000_00);
@@ -33,7 +33,7 @@ const CreateAdj = z.object({
 const DecisionBody = z.object({ note: z.string().max(255).optional() }).strict();
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const ReportQuery = z.object({ from: date, to: date, groupBy: z.enum(['service', 'provider', 'agent', 'day']).default('day') }).strict();
+const ReportQuery = z.object({ from: date, to: date, groupBy: z.enum(GROUP_BY).default('day') }).strict();
 const TxExportQuery = z.object({
   from: date, to: date,
   status: z.enum(['HELD', 'SENT', 'SUCCESS', 'FAILED', 'UNKNOWN', 'MANUAL_REVIEW', 'REVERSED']).optional(),
@@ -99,6 +99,14 @@ const UpdateProvider = nonEmpty({
   name: z.string().trim().min(2).max(100).optional(),
   timeoutMs: z.number().int().min(1000).max(60_000).optional(),
   lowFloatAlert: z.number().int().min(0).max(100_000_000_00).optional(),
+  // قاطع الدائرة: يشيل المزود من التوجيه مؤقتًا لو الردود المش مفهومة كترت
+  circuit: z.object({
+    enabled: z.boolean().optional(),
+    windowMin: z.number().int().min(1).max(1440).optional(),
+    minSample: z.number().int().min(1).max(10_000).optional(),
+    errorPct: z.number().int().min(1).max(100).optional(),
+    cooldownSec: z.number().int().min(30).max(86_400).optional(),
+  }).strict().optional(),
 });
 
 function sendCsv(res: Response, f: { filename: string; body: string }) {
@@ -141,6 +149,11 @@ export class AdminReportsController {
   @Get('summary') @Perm('reports.view')
   summary(@Query(new ZodPipe(ReportQuery)) q: z.infer<typeof ReportQuery>) {
     return this.reports.summary({ from: q.from, to: q.to }, q.groupBy);
+  }
+
+  @Get('overview') @Perm('reports.view')
+  overview(@Query(new ZodPipe(RangeQuery)) q: z.infer<typeof RangeQuery>) {
+    return this.reports.overview({ from: q.from, to: q.to });
   }
 
   @Get('summary.csv') @Perm('reports.export')
@@ -220,7 +233,7 @@ export class AdminProviderSetupController {
   constructor(private readonly providers: ProvidersService) {}
 
   @Get('adapters') @Perm('providers.view')
-  adapters() { return { items: this.providers.adapterNames() }; }
+  adapters() { return { items: this.providers.adapterNames(), details: this.providers.adapterInfo() }; }
 
   @Post() @Perm('providers.manage')
   create(@Body(new ZodPipe(CreateProvider)) b: z.infer<typeof CreateProvider>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {

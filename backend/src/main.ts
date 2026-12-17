@@ -28,6 +28,10 @@ export async function createApp() {
   app.disable('x-powered-by');
   // كشف المزود للتسوية بس هو اللي مسموح يبقى كبير (لحد 200 ألف سطر) — باقي الـ API حده 32kb
   app.use('/api/admin/reconciliation/runs', express.json({ limit: '12mb' }));
+  // رفع مستندات الوكيل (لحد 3 ميجا للملف — بعد base64 حوالي 4 ميجا)
+  const documentsJson = express.json({ limit: '5mb' });
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
+    req.method === 'POST' && /^\/api\/admin\/agents\/\d+\/documents\/?$/.test(req.path) ? documentsJson(req, res, next) : next());
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS

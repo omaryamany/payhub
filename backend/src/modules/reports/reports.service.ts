@@ -7,7 +7,8 @@ import { Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
 import { cairoDayStartUtc } from '../../common/time';
 
-export type GroupBy = 'service' | 'provider' | 'agent' | 'day';
+export const GROUP_BY = ['service', 'provider', 'agent', 'day', 'category', 'governorate', 'tier', 'hour'] as const;
+export type GroupBy = (typeof GROUP_BY)[number];
 export interface Range { from: string; to: string } // YYYY-MM-DD بتوقيت القاهرة، شامل الطرفين
 
 export interface ReportRow {
@@ -41,6 +42,20 @@ export function rangeToUtc(r: Range) {
 }
 
 const cairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' });
+/** ساعة اليوم ويوم الأسبوع بتوقيت القاهرة (0 = الأحد) */
+const cairoHourFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23', weekday: 'short' });
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function cairoHourOf(d: Date) {
+  const parts = cairoHourFmt.formatToParts(d);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+  const weekday = WEEKDAYS.indexOf(parts.find((p) => p.type === 'weekday')?.value ?? 'Sun');
+  return { hour, weekday };
+}
+
+/** يزوّد/ينقص أيام على تاريخ YYYY-MM-DD */
+export function addDays(date: string, n: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
 const cairoDateTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 });
@@ -96,18 +111,28 @@ export class ReportsService {
     } else if (groupBy === 'agent') {
       raw = await base.innerJoin('agents as a', 'a.id', 't.agent_id')
         .select(['a.code as key', 'a.shop_name as label', ...agg]).groupBy(['a.id', 'a.code', 'a.shop_name']).execute() as Raw[];
+    } else if (groupBy === 'category') {
+      raw = await base.innerJoin('services as s', 's.id', 't.service_id').innerJoin('service_categories as c', 'c.id', 's.category_id')
+        .select(['c.code as key', 'c.name_ar as label', ...agg]).groupBy(['c.id', 'c.code', 'c.name_ar']).execute() as Raw[];
+    } else if (groupBy === 'governorate') {
+      raw = await base.innerJoin('agents as a', 'a.id', 't.agent_id')
+        .select(['a.governorate as key', 'a.governorate as label', ...agg]).groupBy('a.governorate').execute() as Raw[];
+    } else if (groupBy === 'tier') {
+      raw = await base.innerJoin('agents as a', 'a.id', 't.agent_id').innerJoin('commission_tiers as ct', 'ct.id', 'a.tier_id')
+        .select(['ct.code as key', 'ct.name_ar as label', ...agg]).groupBy(['ct.id', 'ct.code', 'ct.name_ar']).execute() as Raw[];
     } else {
-      // تجميع بالساعة UTC وبعدين نحوّل ليوم القاهرة في الكود — صح حتى مع التوقيت الصيفي
+      // تجميع بالساعة UTC وبعدين نحوّل لتوقيت القاهرة في الكود — صح حتى مع التوقيت الصيفي
       const hours = await base.select([sql<string>`DATE_FORMAT(t.created_at, '%Y-%m-%dT%H:00:00Z')`.as('key'), sql<string>`''`.as('label'), ...agg])
         .groupBy(sql`DATE_FORMAT(t.created_at, '%Y-%m-%dT%H:00:00Z')`).execute() as Raw[];
-      const days = new Map<string, Raw>();
+      const buckets = new Map<string, Raw>();
       for (const h of hours) {
-        const d = cairoDate.format(new Date(String(h.key)));
-        const cur = days.get(d) ?? { key: d, label: d, count: 0, success: 0, failed: 0, pending: 0, amount: 0, fees: 0, pc: 0, ac: 0 };
-        for (const k of ['count', 'success', 'failed', 'pending', 'amount', 'fees', 'pc', 'ac'] as const) cur[k] = Number(cur[k]) + Number(h[k]);
-        days.set(d, cur);
+        const at = new Date(String(h.key));
+        const k = groupBy === 'day' ? cairoDate.format(at) : String(cairoHourOf(at).hour).padStart(2, '0');
+        const cur = buckets.get(k) ?? { key: k, label: groupBy === 'day' ? k : `${k}:00`, count: 0, success: 0, failed: 0, pending: 0, amount: 0, fees: 0, pc: 0, ac: 0 };
+        for (const f of ['count', 'success', 'failed', 'pending', 'amount', 'fees', 'pc', 'ac'] as const) cur[f] = Number(cur[f]) + Number(h[f]);
+        buckets.set(k, cur);
       }
-      raw = [...days.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
+      raw = [...buckets.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
     }
 
     const rows: ReportRow[] = raw.map((r) => {
@@ -117,7 +142,7 @@ export class ReportsService {
         pending: Number(r.pending), amount: Number(r.amount), fees, providerCommission: pc, agentCommission: ac, net: pc + fees - ac,
       };
     });
-    if (groupBy !== 'day') rows.sort((a, b) => b.amount - a.amount);
+    if (groupBy !== 'day' && groupBy !== 'hour') rows.sort((a, b) => b.amount - a.amount);
 
     const totals = rows.reduce((t, r) => {
       for (const k of ['count', 'success', 'failed', 'pending', 'amount', 'fees', 'providerCommission', 'agentCommission', 'net'] as const) t[k] += r[k];
@@ -125,6 +150,91 @@ export class ReportsService {
     }, { count: 0, success: 0, failed: 0, pending: 0, amount: 0, fees: 0, providerCommission: 0, agentCommission: 0, net: 0 });
 
     return { from: range.from, to: range.to, groupBy, rows, totals };
+  }
+
+  /**
+   * نظرة عامة للإدارة على فترة:
+   *  - الإجماليات مقارنة بالفترة اللي قبلها بنفس الطول
+   *  - منحنى يومي (أيام من غير عمليات بتظهر صفر)
+   *  - الأقسام، وأكتر الوكلاء بيعًا
+   *  - خريطة يوم الأسبوع × الساعة (توقيت القاهرة) — وقت الذروة
+   *  - نشاط الوكلاء: مين باع، مين جديد، ومين مفعّل وما باعش خالص
+   */
+  async overview(range: Range) {
+    const { fromUtc, toUtc, days } = rangeToUtc(range);
+    const prev: Range = { from: addDays(range.from, -days), to: addDays(range.from, -1) };
+    const db = this.database.db;
+
+    const [cur, before, byCategory, byAgent, hourly, agentsNow, activeIds, newAgents] = await Promise.all([
+      this.summary(range, 'day'),
+      this.summary(prev, 'day'),
+      this.summary(range, 'category'),
+      this.summary(range, 'agent'),
+      db.selectFrom('transactions as t')
+        .select([sql<string>`DATE_FORMAT(t.created_at, '%Y-%m-%dT%H:00:00Z')`.as('h'), sql<number>`COUNT(*)`.as('count'),
+          sql<number>`COALESCE(SUM(CASE WHEN t.status = 'SUCCESS' THEN t.amount END),0)`.as('amount')])
+        .where('t.created_at', '>=', fromUtc).where('t.created_at', '<', toUtc)
+        .groupBy(sql`DATE_FORMAT(t.created_at, '%Y-%m-%dT%H:00:00Z')`).execute(),
+      db.selectFrom('agents').select(['status']).select((eb) => eb.fn.countAll<number>().as('n')).groupBy('status').execute(),
+      db.selectFrom('transactions').select('agent_id').distinct()
+        .where('created_at', '>=', fromUtc).where('created_at', '<', toUtc).where('status', '=', 'SUCCESS').execute(),
+      db.selectFrom('agents').select((eb) => eb.fn.countAll<number>().as('n')).where('created_at', '>=', fromUtc).where('created_at', '<', toUtc).executeTakeFirstOrThrow(),
+    ]);
+
+    // منحنى يومي كامل من غير فجوات
+    const byDay = new Map(cur.rows.map((r) => [r.key, r]));
+    const series = Array.from({ length: days }, (_, i) => {
+      const d = addDays(range.from, i);
+      const r = byDay.get(d);
+      return { date: d, count: r?.count ?? 0, success: r?.success ?? 0, failed: r?.failed ?? 0, amount: r?.amount ?? 0, net: r?.net ?? 0 };
+    });
+
+    const heatmap = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ count: 0, amount: 0 })));
+    for (const h of hourly) {
+      const { weekday, hour } = cairoHourOf(new Date(String(h.h)));
+      heatmap[weekday]![hour]!.count += Number(h.count);
+      heatmap[weekday]![hour]!.amount += Number(h.amount);
+    }
+
+    const active = new Set(activeIds.map((a) => a.agent_id));
+    const statusCount = Object.fromEntries(agentsNow.map((a) => [a.status, Number(a.n)])) as Record<string, number>;
+    // وكلاء مفعّلين ما باعوش في الفترة: آخر عملية ناجحة ليهم ورصيدهم — الأقرب توقفًا الأول
+    const inactive = await db.selectFrom('agents as a')
+      .leftJoin('ledger_accounts as la', (j) => j.onRef('la.owner_id', '=', 'a.id').on('la.owner_type', '=', 'AGENT'))
+      .select(['a.id', 'a.code', 'a.shop_name', 'a.governorate', 'a.created_at', 'la.balance'])
+      .select((eb) => eb.selectFrom('transactions as t').select((x) => x.fn.max('t.created_at').as('m'))
+        .whereRef('t.agent_id', '=', 'a.id').where('t.status', '=', 'SUCCESS').as('last_tx'))
+      .where('a.status', '=', 'ACTIVE')
+      .where((eb) => eb.not(eb.exists(eb.selectFrom('transactions as t2').select(sql`1`.as('x'))
+        .whereRef('t2.agent_id', '=', 'a.id').where('t2.status', '=', 'SUCCESS')
+        .where('t2.created_at', '>=', fromUtc).where('t2.created_at', '<', toUtc))))
+      .orderBy(sql`last_tx IS NULL`).orderBy('last_tx', 'desc').orderBy('a.id', 'desc')
+      .limit(50).execute();
+
+    const pct = (a: number, b: number) => (b === 0 ? null : (a - b) / b);
+    return {
+      from: range.from, to: range.to, days, previous: prev,
+      totals: cur.totals, previousTotals: before.totals,
+      change: {
+        count: pct(cur.totals.count, before.totals.count), amount: pct(cur.totals.amount, before.totals.amount),
+        net: pct(cur.totals.net, before.totals.net), success: pct(cur.totals.success, before.totals.success),
+      },
+      successRate: cur.totals.count ? cur.totals.success / cur.totals.count : null,
+      series,
+      byCategory: byCategory.rows,
+      topAgents: byAgent.rows.slice(0, 10),
+      heatmap,
+      agents: {
+        total: Object.values(statusCount).reduce((a, b) => a + b, 0),
+        byStatus: statusCount,
+        activeInPeriod: active.size,
+        newInPeriod: Number(newAgents.n),
+        inactive: inactive.map((a) => ({
+          id: a.id, code: a.code, shop_name: a.shop_name, governorate: a.governorate, created_at: a.created_at,
+          balance: Number(a.balance ?? 0), last_tx: a.last_tx ?? null,
+        })),
+      },
+    };
   }
 
   async summaryCsv(adminId: number, range: Range, groupBy: GroupBy, meta: RequestMeta) {

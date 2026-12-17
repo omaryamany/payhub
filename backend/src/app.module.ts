@@ -19,6 +19,13 @@ import {
   AdminAdjustmentsController, AdminCatalogController, AdminMySessionsController, AdminProviderSetupController, AdminReportsController,
 } from './modules/admin-tools.controllers';
 import { AdjustmentsService } from './modules/adjustments/adjustments.service';
+import {
+  AdminAgentControlsController, AdminAnnouncementsController, AdminCreditController, AdminProviderHealthController, AdminTiersController,
+  ProviderCallbacksController,
+} from './modules/admin-controls.controllers';
+import { AgentControlsService } from './modules/agents/agent-controls.service';
+import { AnnouncementsService } from './modules/agents/announcements.service';
+import { ProviderHealthService } from './modules/providers/provider-health.service';
 import { AdminsService } from './modules/admins/admins.service';
 import { ReportsService } from './modules/reports/reports.service';
 import { AgentApiController } from './modules/agent-api.controllers';
@@ -75,12 +82,16 @@ import { TopupsService } from './modules/topups/topups.service';
     AdminTransactionsController, AdminLedgerController, AdminAuditController, AdminUsersController,
     AdminAdjustmentsController, AdminReportsController, AdminCatalogController, AdminProviderSetupController, AdminMySessionsController,
     AdminRiskController, AdminDisputesController, AdminReconciliationController,
+    // بعد الكنترولرز القديمة: مسارات ثابتة زي provider-admin/adapters لازم تتسجل قبل :id
+    AdminAgentControlsController, AdminCreditController, AdminTiersController, AdminAnnouncementsController, AdminProviderHealthController,
+    ProviderCallbacksController,
     AgentApiController,
   ],
   providers: [
     AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, TopupsService, ProvidersService,
     CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
     RiskService, DisputesService, ReconciliationService,
+    AgentControlsService, AnnouncementsService, ProviderHealthService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],

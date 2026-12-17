@@ -11,10 +11,13 @@ import { createApp } from '../src/main';
 import { hashSecret } from '../src/common/auth/passwords';
 import { Database } from '../src/common/db/database';
 import { SmsService } from '../src/modules/sms/sms.service';
+import { mapDlrStatus, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
 import { PaymentsService } from '../src/modules/payments/payments.service';
 import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
 import { toCsv } from '../src/modules/reports/reports.service';
 import { parseStatement, reconcile } from '../src/modules/reconciliation/reconciliation.service';
+import { ProviderHealthService } from '../src/modules/providers/provider-health.service';
+import { mockCallbackSignature } from '../src/modules/providers/adapters/mock.adapter';
 
 let app: INestApplication;
 let base: string;
@@ -715,6 +718,440 @@ describe('PayHub end-to-end', () => {
     expect(s.body.topServices).toContain('VODAFONE_TOPUP');
     const failed = await device.get('/agent/v1/payments?status=FAILED');
     expect(failed.body.items.every((i: { status: string }) => i.status === 'FAILED')).toBe(true);
+  });
+
+  // ================================================================ التحكم في الوكلاء
+  test('per-agent service block and custom commission', async () => {
+    const svc = await api('GET', `/admin/agents/${agentId}/services`, { token: maker.token });
+    const vf = svc.body.items.find((s: { code: string }) => s.code === 'VODAFONE_TOPUP');
+    expect(vf).toMatchObject({ blocked: false, customCommission: null, tierCommission: { bp: 100, fixed: 0 }, ceiling: { bp: 150, fixed: 0 } });
+
+    // عمولة أعلى من عمولة المزود = مرفوضة
+    const high = await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: false, commission: { bp: 151, fixed: 0 } }] } });
+    expect(high.body.error.code).toBe('COMMISSION_TOO_HIGH');
+    // المالية ما تقدرش تعدل خدمات الوكيل
+    expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: checker.token, body: { items: [{ serviceId: vf.id, blocked: true, commission: null }] } })).status).toBe(403);
+
+    // قفل الخدمة: تختفي من كتالوج الوكيل والدفع يترفض
+    expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: true, commission: null, note: 'اختبار قفل' }] } })).status).toBe(200);
+    const cat = await device.get('/agent/v1/catalog');
+    const codes = cat.body.items.flatMap((c: { services: { code: string }[] }) => c.services.map((s) => s.code));
+    expect(codes).not.toContain('VODAFONE_TOPUP');
+    expect(codes).toContain('ETISALAT_TOPUP');
+    const blocked = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 2_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(blocked.body.error.code).toBe('SERVICE_BLOCKED');
+
+    // عمولة خاصة 1.4%: بتظهر في الكتالوج وبتتحسب في العملية
+    expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: false, commission: { bp: 140, fixed: 0 } }] } })).status).toBe(200);
+    const cat2 = await device.get('/agent/v1/catalog');
+    const vf2 = cat2.body.items.flatMap((c: { services: { code: string }[] }) => c.services).find((s: { code: string }) => s.code === 'VODAFONE_TOPUP');
+    expect(vf2.commission).toEqual({ bp: 140, fixed: 0 });
+    const paid = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 10_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(paid.body.status).toBe('SUCCESS');
+    expect(paid.body.commission).toBe(140);
+
+    // زمن رد المزود ونتيجة الإرسال بيتسجلوا على العملية
+    const row = await db.db.selectFrom('transactions').select(['send_outcome', 'provider_latency_ms']).where('public_ref', '=', paid.body.ref).executeTakeFirstOrThrow();
+    expect(row.send_outcome).toBe('SUCCESS');
+    expect(row.provider_latency_ms).toBeGreaterThanOrEqual(0);
+
+    // تخفيض عمولة المزود تحت العمولة الخاصة = مرفوض
+    const route = await api('PUT', `/admin/catalog/services/${vf.id}/routes`, { token: maker.token, body: { providerId: 1, providerServiceCode: 'M-VF', commissionBp: 130, commissionFixed: 0, priority: 10, status: 'ACTIVE' } });
+    expect(route.body.error.code).toBe('COMMISSION_TOO_LOW');
+
+    // رجوع لعمولة الشريحة
+    expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: false, commission: null }] } })).status).toBe(200);
+    // مفيش DELETE: الصف بيبقى محايد (مش مقفول ومن غير عمولة) = رجوع للشريحة
+    expect((await api('GET', `/admin/agents/${agentId}/services`, { token: maker.token })).body.items.find((s: { id: number }) => s.id === vf.id))
+      .toMatchObject({ blocked: false, customCommission: null });
+    const detail = await api('GET', `/admin/agents/${agentId}`, { token: maker.token });
+    expect(detail.body.counts).toEqual({ documents: 0, blockedServices: 0, customCommissions: 0 });
+
+    // الاستعلام كمان بيترفض لو الخدمة مقفولة
+    const we = svc.body.items.find((s: { code: string }) => s.code === 'WE_INTERNET');
+    await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: we.id, blocked: true, commission: null }] } });
+    expect((await device.signed('POST', '/agent/v1/inquiry', { serviceCode: 'WE_INTERNET', billingAccount: '0223456782' })).body.error.code).toBe('SERVICE_BLOCKED');
+    await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: we.id, blocked: false, commission: null }] } });
+  });
+
+  test('KYC documents: type sniffing, encryption at rest, audited viewing, soft delete', async () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`fake-png-body-${run}`.repeat(20))]);
+    const up = await api('POST', `/admin/agents/${agentId}/documents`, { token: maker.token, body: { kind: 'NATIONAL_ID_FRONT', fileName: '../../بطاقة.png', contentBase64: png.toString('base64') } });
+    expect(up.status).toBe(201);
+    expect(up.body).toMatchObject({ mime: 'image/png', size: png.length });
+
+    // ملف تنفيذي متسمّي صورة = مرفوض
+    const exe = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200, 1)]);
+    expect((await api('POST', `/admin/agents/${agentId}/documents`, { token: maker.token, body: { kind: 'OTHER', fileName: 'photo.jpg', contentBase64: exe.toString('base64') } })).body.error.code).toBe('UNSUPPORTED_FILE');
+    expect((await api('POST', `/admin/agents/${agentId}/documents`, { token: maker.token, body: { kind: 'OTHER', fileName: 'x.png', contentBase64: 'not base64!!' } })).body.error.code).toBe('INVALID_FILE');
+    // فوق 3 ميجا = مرفوض
+    const big = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(3 * 1024 * 1024, 0x20)]);
+    expect((await api('POST', `/admin/agents/${agentId}/documents`, { token: maker.token, body: { kind: 'CONTRACT', fileName: 'c.pdf', contentBase64: big.toString('base64') } })).status).toBe(413);
+
+    // متشفر في الداتابيز
+    const stored = await db.db.selectFrom('agent_documents').select(['content_enc', 'file_name']).where('id', '=', up.body.id).executeTakeFirstOrThrow();
+    expect(stored.content_enc.includes(Buffer.from(`fake-png-body-${run}`))).toBe(false);
+    expect(stored.file_name).toBe('بطاقة.png');
+
+    // الفتح محتاج صلاحية البيانات الشخصية (المالية ما عندهاش)
+    const res403 = await fetch(`${base}/api/admin/agents/${agentId}/documents/${up.body.id}`, { headers: { authorization: `Bearer ${checker.token}` } });
+    expect(res403.status).toBe(403);
+    const res = await fetch(`${base}/api/admin/agents/${agentId}/documents/${up.body.id}`, { headers: { authorization: `Bearer ${maker.token}` } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await res.arrayBuffer()).equals(png)).toBe(true);
+    const viewed = await db.db.selectFrom('audit_logs').select('id').where('action', '=', 'agent.document_viewed').where('target_id', '=', String(agentId)).execute();
+    expect(viewed.length).toBeGreaterThan(0);
+
+    const del = await api('POST', `/admin/agents/${agentId}/documents/${up.body.id}/delete`, { token: maker.token, body: { reason: 'صورة غير واضحة' } });
+    expect(del.status).toBe(204);
+    const list = await api('GET', `/admin/agents/${agentId}/documents`, { token: checker.token });
+    expect(list.body.items.find((d: { id: number }) => d.id === up.body.id)).toMatchObject({ deleted: true, delete_reason: 'صورة غير واضحة' });
+    expect((await fetch(`${base}/api/admin/agents/${agentId}/documents/${up.body.id}`, { headers: { authorization: `Bearer ${maker.token}` } })).status).toBe(404);
+    expect((await db.db.selectFrom('agent_documents').select('content_enc').where('id', '=', up.body.id).executeTakeFirstOrThrow()).content_enc.length).toBe(0);
+  });
+
+  test('credit line (آجل): maker-checker, spend below zero up to the limit, cannot shrink below usage', async () => {
+    const me0 = (await device.get('/agent/v1/me')).body;
+    expect(me0.credit_limit).toBe(0);
+    expect(me0.available).toBe(me0.balance);
+
+    const limit = me0.balance + 50_000;
+    const req = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: limit, reason: 'وكيل منتظم من سنة' } });
+    expect(req.status).toBe(201);
+    // طلبين مفتوحين لنفس الوكيل = مرفوض
+    expect((await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 1_000, reason: 'طلب تاني' } })).body.error.code).toBe('CREDIT_PENDING');
+    expect((await api('POST', `/admin/credit-requests/${req.body.id}/approve`, { token: maker.token, body: {} })).body.error.code).toBe('MAKER_CHECKER');
+    expect((await api('POST', `/admin/credit-requests/${req.body.id}/approve`, { token: checker.token, body: { note: 'تمام' } })).body.status).toBe('APPROVED');
+
+    const me1 = (await device.get('/agent/v1/me')).body;
+    expect(me1).toMatchObject({ credit_limit: limit, available: me0.balance + limit });
+
+    // عملية أكبر من الرصيد بس جوه الآجل = تنجح والرصيد يبقى سالب
+    const amount = me0.balance + 20_000;
+    const pay = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112223', amount, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(pay.body.status).toBe('SUCCESS');
+    const me2 = (await device.get('/agent/v1/me')).body;
+    expect(me2.balance).toBe(me0.balance - amount + pay.body.commission);
+    expect(me2.balance).toBeLessThan(0);
+
+    // أكبر من المتاح (الرصيد + الآجل) = رصيد غير كافي
+    const over = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112224', amount: me2.available + 100, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(over.body.error.code).toBe('INSUFFICIENT_BALANCE');
+
+    // تخفيض الحد تحت المستخدم = مرفوض
+    expect((await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 0, reason: 'إلغاء الآجل' } })).body.error.code).toBe('CREDIT_IN_USE');
+
+    // سداد: شحن المحفظة، وبعدين إلغاء الآجل
+    const t = await api('POST', '/admin/topups', { token: maker.token, body: { agentId, amount: 200_000, method: 'INSTAPAY', externalRef: `IP-CR-${run}` } });
+    await api('POST', `/admin/topups/${t.body.id}/approve`, { token: checker.token, body: {} });
+    const r0 = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 0, reason: 'إلغاء الآجل بعد السداد' } });
+    expect((await api('POST', `/admin/credit-requests/${r0.body.id}/reject`, { token: checker.token, body: {} })).body.status).toBe('REJECTED');
+    const r1 = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 0, reason: 'إلغاء الآجل بعد السداد' } });
+    expect((await api('POST', `/admin/credit-requests/${r1.body.id}/cancel`, { token: checker.token })).status).toBe(403);
+    expect((await api('POST', `/admin/credit-requests/${r1.body.id}/cancel`, { token: maker.token })).status).toBe(204);
+    const r2 = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 0, reason: 'إلغاء الآجل بعد السداد' } });
+    expect((await api('POST', `/admin/credit-requests/${r2.body.id}/approve`, { token: checker.token, body: {} })).body.status).toBe('APPROVED');
+    expect((await device.get('/agent/v1/me')).body.credit_limit).toBe(0);
+
+    const list = await api('GET', `/admin/credit-requests?agentId=${agentId}`, { token: checker.token });
+    expect(list.body.items.map((i: { status: string }) => i.status)).toEqual(['APPROVED', 'CANCELLED', 'REJECTED', 'APPROVED']);
+  });
+
+  test('announcements reach the right agents and track reads', async () => {
+    const all = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `صيانة ${run}`, body: 'النظام هيقف ساعة بالليل', level: 'WARNING' } });
+    expect(all.status).toBe(201);
+    const mine = (await device.get('/agent/v1/me')).body;
+    const targeted = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `عرض خاص ${run}`, body: 'عمولة زيادة الأسبوع ده', level: 'PROMO', audience: 'AGENTS', agentCodes: [mine.code] } });
+    expect(targeted.status).toBe(201);
+    const otherGov = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `أسوان ${run}`, body: 'لوكلاء أسوان بس', audience: 'GOVERNORATE', governorate: 'أسوان' } });
+    expect(otherGov.status).toBe(201);
+    expect((await api('POST', '/admin/announcements', { token: maker.token, body: { title: 'x x x', body: 'y y y', audience: 'AGENTS', agentCodes: ['99999999'] } })).body.error.code).toBe('UNKNOWN_AGENT_CODES');
+    expect((await api('POST', '/admin/announcements', { token: maker.token, body: { title: 'x x x', body: 'y y y', audience: 'TIER' } })).body.error.code).toBe('TIER_REQUIRED');
+    expect((await api('POST', '/admin/announcements', { token: checker.token, body: { title: 'x x x', body: 'y y y' } })).status).toBe(403);
+
+    const feed = await device.get('/agent/v1/announcements');
+    const ids = feed.body.items.map((i: { id: number }) => i.id);
+    expect(ids).toContain(all.body.id);
+    expect(ids).toContain(targeted.body.id);
+    expect(ids).not.toContain(otherGov.body.id);
+    const unread = feed.body.unread;
+    expect((await api('POST', `/agent/v1/announcements/${all.body.id}/read`, { token: device.token, headers: { 'x-device-id': device.uid } })).status).toBe(204);
+    expect((await api('POST', `/agent/v1/announcements/${otherGov.body.id}/read`, { token: device.token, headers: { 'x-device-id': device.uid } })).status).toBe(404);
+    expect((await device.get('/agent/v1/announcements')).body.unread).toBe(unread - 1);
+
+    // الجمهور ثابت بعد الإنشاء
+    expect((await api('PATCH', `/admin/announcements/${targeted.body.id}`, { token: maker.token, body: { audience: 'ALL' } })).status).toBe(400);
+    // إيقاف الإعلان = يختفي من التطبيق
+    expect((await api('PATCH', `/admin/announcements/${targeted.body.id}`, { token: maker.token, body: { isActive: false } })).status).toBe(200);
+    expect((await device.get('/agent/v1/announcements')).body.items.map((i: { id: number }) => i.id)).not.toContain(targeted.body.id);
+    const adminList = await api('GET', '/admin/announcements?state=LIVE', { token: maker.token });
+    const live = adminList.body.items.find((i: { id: number }) => i.id === all.body.id);
+    expect(live).toMatchObject({ state: 'LIVE', reads: 1 });
+    expect(live.audienceSize).toBeGreaterThanOrEqual(1);
+    await api('PATCH', `/admin/announcements/${all.body.id}`, { token: maker.token, body: { isActive: false } });
+    await api('PATCH', `/admin/announcements/${otherGov.body.id}`, { token: maker.token, body: { isActive: false } });
+  });
+
+  test('commission tiers: create with copied commissions, rename, bulk-assign agents', async () => {
+    const code = `T${run.toUpperCase().replace(/[^A-Z0-9]/g, '')}`.slice(0, 30);
+    const t = await api('POST', '/admin/tiers', { token: maker.token, body: { code, nameAr: 'شريحة اختبار', copyFromTierId: 2 } });
+    expect(t.status).toBe(201);
+    expect(t.body.copied).toBeGreaterThanOrEqual(6);
+    expect((await api('POST', '/admin/tiers', { token: maker.token, body: { code, nameAr: 'تاني' } })).body.error.code).toBe('DUPLICATE_CODE');
+    expect((await api('POST', '/admin/tiers', { token: checker.token, body: { code: `${code}X`, nameAr: 'x x' } })).status).toBe(403);
+    expect((await api('PATCH', `/admin/tiers/${t.body.id}`, { token: maker.token, body: { nameAr: 'شريحة اختبار ٢' } })).status).toBe(200);
+
+    // وكيل جديد (لسه مستني KYC) + وكيل مش موجود
+    const c = await api('POST', '/admin/agents', {
+      token: maker.token,
+      body: {
+        shopName: `محل جماعي ${run}`, ownerName: 'سعيد محمود حسن', nationalId: validNationalId(), phone: `011${String(randomInt(1e8)).padStart(8, '0')}`,
+        governorate: 'الجيزة', city: 'الدقي', tierId: 1, dailyLimit: 1_000_000, perTxnLimit: 100_000,
+      },
+    });
+    expect(c.status).toBe(201);
+    const bulk = await api('POST', '/admin/agents/bulk', { token: maker.token, body: { action: 'SET_TIER', ids: [c.body.id, 99_999_999], tierId: t.body.id, reason: 'نقل لشريحة الاختبار' } });
+    expect(bulk.status).toBe(200);
+    expect(bulk.body).toMatchObject({ done: 1, failed: 1 });
+    expect(bulk.body.results).toEqual(expect.arrayContaining([{ id: c.body.id, ok: true }, expect.objectContaining({ id: 99_999_999, ok: false, code: 'NOT_FOUND' })]));
+    const again = await api('POST', '/admin/agents/bulk', { token: maker.token, body: { action: 'SET_TIER', ids: [c.body.id], tierId: t.body.id, reason: 'نقل لشريحة الاختبار' } });
+    expect(again.body.results[0]).toMatchObject({ ok: true, code: 'UNCHANGED' });
+    const act = await api('POST', '/admin/agents/bulk', { token: maker.token, body: { action: 'ACTIVATE', ids: [c.body.id], reason: 'تفعيل جماعي' } });
+    expect(act.body.results[0]).toMatchObject({ ok: false, code: 'NOT_SUSPENDED' });
+    expect((await api('POST', '/admin/agents/bulk', { token: checker.token, body: { action: 'SUSPEND', ids: [c.body.id], reason: 'إيقاف جماعي' } })).status).toBe(403);
+
+    const tiers = await api('GET', '/admin/tiers', { token: checker.token });
+    expect(tiers.body.items.find((x: { id: number }) => x.id === t.body.id)).toMatchObject({ name_ar: 'شريحة اختبار ٢', agents: 1 });
+  });
+
+  // ================================================================ جاهزية المزودين
+  test('provider credentials follow the adapter schema and merge without losing secrets', async () => {
+    const ad = await api('GET', '/admin/provider-admin/adapters', { token: maker.token });
+    const mock = ad.body.details.find((d: { name: string }) => d.name === 'mock');
+    expect(mock.supports).toEqual({ test: true, balance: true, statement: false, callback: true });
+    expect(mock.fields.map((f: { key: string }) => f.key)).toEqual(['apiKey', 'merchantId', 'callbackSecret']);
+
+    expect((await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { password: 'x' } } })).body.error.code).toBe('UNKNOWN_CONFIG_KEYS');
+    expect((await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { apiKey: `key-${run}`, merchantId: 'M-100' } } })).status).toBe(204);
+    // الحقل الفاضي = سيب القيمة القديمة
+    expect((await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { apiKey: '', merchantId: 'M-200' } } })).status).toBe(204);
+    const d = await api('GET', '/admin/provider-admin/1', { token: maker.token });
+    const cred = Object.fromEntries(d.body.credentials.map((c: { key: string }) => [c.key, c]));
+    expect(cred.apiKey).toMatchObject({ configured: true, value: null, secret: true });
+    expect(cred.merchantId).toMatchObject({ configured: true, value: 'M-200' });
+    expect(JSON.stringify(d.body)).not.toContain(`key-${run}`);
+    expect((await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: {}, remove: ['merchantId'] } })).status).toBe(204);
+    const d2 = await api('GET', '/admin/provider-admin/1', { token: maker.token });
+    expect(d2.body.credentials.find((c: { key: string }) => c.key === 'merchantId').configured).toBe(false);
+    expect(d2.body.events.some((e: { kind: string }) => e.kind === 'CONFIG')).toBe(true);
+  });
+
+  test('provider connection test, balance sync and health stats', async () => {
+    const ok = await api('POST', '/admin/provider-admin/1/test', { token: maker.token });
+    expect(ok.body).toMatchObject({ ok: true });
+    await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { apiKey: 'invalid' } } });
+    const bad = await api('POST', '/admin/provider-admin/1/test', { token: maker.token });
+    expect(bad.body.ok).toBe(false);
+    await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { apiKey: `key-${run}` } } });
+    expect((await api('POST', '/admin/provider-admin/1/test', { token: checker.token })).status).toBe(403);
+
+    const sync = await api('POST', '/admin/provider-admin/1/sync-balance', { token: checker.token });
+    expect(sync.body.reported).toBe(10_000_000);
+    expect(sync.body.difference).toBe(sync.body.reported - sync.body.ours);
+
+    const d = await api('GET', '/admin/provider-admin/1', { token: checker.token });
+    expect(d.body.lastTest).toMatchObject({ ok: false });
+    expect(d.body.float.reported).toBe(10_000_000);
+    expect(d.body.health.h24.total).toBeGreaterThan(3);
+    expect(d.body.health.h24.unknown).toBeGreaterThan(0);
+    expect(d.body.health.h24.latency.avg).toBeGreaterThanOrEqual(0);
+    expect(d.body.health.series.length).toBeGreaterThan(0);
+    expect(d.body.routes.length).toBeGreaterThanOrEqual(6);
+    expect(d.body.callbackPath).toBe('/api/provider-callbacks/MOCK');
+  });
+
+  test('low float alert fires once per window and resets when funded', async () => {
+    const health = app.get(ProviderHealthService);
+    await api('PATCH', '/admin/provider-admin/1', { token: maker.token, body: { lowFloatAlert: 9_000_000_000 } });
+    expect(await health.checkLowFloat()).toContain(1);
+    expect(await health.checkLowFloat()).not.toContain(1);
+    const events = await db.db.selectFrom('provider_events').select('kind').where('provider_id', '=', 1).where('kind', '=', 'LOW_FLOAT').execute();
+    expect(events.length).toBeGreaterThan(0);
+    await api('PATCH', '/admin/provider-admin/1', { token: maker.token, body: { lowFloatAlert: 0 } });
+  });
+
+  test('signed provider callbacks settle unknown payments; forged ones are rejected', async () => {
+    const secret = `cb-${run}`;
+    await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { callbackSecret: secret } } });
+    const before = (await device.get('/agent/v1/me')).body.balance;
+    // ...7 = المزود ما ردش ومش هيلاقيها في الاستعلام
+    const p = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01033334447', amount: 3_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(p.body.status).toBe('PENDING');
+
+    const send = (body: object, opts: { ts?: number; key?: string } = {}) => {
+      const raw = JSON.stringify(body);
+      const ts = String(opts.ts ?? Math.floor(Date.now() / 1000));
+      return api('POST', '/provider-callbacks/MOCK', { raw, headers: { 'x-mock-timestamp': ts, 'x-mock-signature': mockCallbackSignature(opts.key ?? secret, ts, raw) } });
+    };
+    const msg = { reference: p.body.ref, status: 'FAILED', message: 'رصيد العميل غير كافي' };
+    expect((await send(msg, { key: 'wrong-secret' })).status).toBe(401);
+    expect((await send(msg, { ts: Math.floor(Date.now() / 1000) - 3600 })).status).toBe(401);
+    expect((await send({ ...msg, reference: 'TX0000000000NOPE' })).status).toBe(404);
+    expect((await api('POST', '/provider-callbacks/NOPE', { raw: '{}' })).status).toBe(404);
+
+    const okRes = await send(msg);
+    expect(okRes.body).toEqual({ ok: true, applied: true });
+    expect((await device.get(`/agent/v1/payments/${p.body.ref}`)).body.status).toBe('FAILED');
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(before);
+    // نفس الإشعار مرتين = ما بيتحسبش تاني
+    expect((await send(msg)).body).toEqual({ ok: true, applied: false });
+
+    const kinds = await db.db.selectFrom('provider_events').select('kind').where('provider_id', '=', 1).where('kind', 'in', ['CALLBACK', 'CALLBACK_REJECTED']).execute();
+    expect(kinds.filter((k) => k.kind === 'CALLBACK_REJECTED').length).toBeGreaterThanOrEqual(3);
+    expect(kinds.filter((k) => k.kind === 'CALLBACK').length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('circuit breaker pulls a flaky provider out of routing and lets it back after cooldown', async (t) => {
+    const health = app.get(ProviderHealthService);
+    // مهما حصل: المزود يرجع لإعداداته عشان باقي الاختبارات (والتشغيلات الجاية) ما تتأثرش
+    t.after(() => db.db.updateTable('providers').set({ circuit_open_until: null, circuit_since: new Date(), circuit_window_min: 10, circuit_min_sample: 10, circuit_error_pct: 50, circuit_cooldown_sec: 300 })
+      .where('id', '=', 1).execute());
+    // حساسية عالية جدًا: أي عملية من غير رد آخر 24 ساعة تفتح الدائرة
+    await api('PATCH', '/admin/provider-admin/1', { token: maker.token, body: { circuit: { windowMin: 1440, minSample: 1, errorPct: 1, cooldownSec: 60 } } });
+    await db.db.updateTable('providers').set({ circuit_since: null }).where('id', '=', 1).execute();
+    const opened = await health.evaluateCircuits();
+    expect(opened).toContainEqual({ providerId: 1, action: 'OPEN' });
+
+    const down = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(down.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    expect((await api('GET', '/admin/providers', { token: maker.token })).body.find((p: { id: number }) => p.id === 1).circuitOpen).toBe(true);
+
+    // بعد التهدئة بيرجع لوحده، والعد بيبدأ من جديد
+    await db.db.updateTable('providers').set({ circuit_open_until: new Date(Date.now() - 1000) }).where('id', '=', 1).execute();
+    expect(await health.evaluateCircuits()).toContainEqual({ providerId: 1, action: 'CLOSE' });
+    expect(await health.evaluateCircuits()).not.toContainEqual({ providerId: 1, action: 'OPEN' });
+
+    // فتح تاني وقفل يدوي
+    await db.db.updateTable('providers').set({ circuit_open_until: new Date(Date.now() + 60_000) }).where('id', '=', 1).execute();
+    expect((await api('POST', '/admin/provider-admin/1/circuit/reset', { token: maker.token })).status).toBe(204);
+    await api('PATCH', '/admin/provider-admin/1', { token: maker.token, body: { circuit: { windowMin: 10, minSample: 10, errorPct: 50, cooldownSec: 300 } } });
+    const up = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    expect(up.body.status).toBe('SUCCESS');
+    const d = await api('GET', '/admin/provider-admin/1', { token: maker.token });
+    expect(d.body.circuit).toMatchObject({ enabled: true, open: false, windowMin: 10 });
+    expect(d.body.events.map((e: { kind: string }) => e.kind)).toEqual(expect.arrayContaining(['CIRCUIT_OPEN', 'CIRCUIT_CLOSE']));
+  });
+
+  // ================================================================ التقارير
+  test('reports: new groupings and the overview', async () => {
+    const day = cairoToday();
+    for (const g of ['category', 'governorate', 'tier', 'hour']) {
+      const r = await api('GET', `/admin/reports/summary?from=${day}&to=${day}&groupBy=${g}`, { token: checker.token });
+      expect(r.status).toBe(200);
+      expect(r.body.rows.length).toBeGreaterThan(0);
+      expect(r.body.rows.reduce((s: number, x: { count: number }) => s + x.count, 0)).toBe(r.body.totals.count);
+    }
+    const hours = await api('GET', `/admin/reports/summary?from=${day}&to=${day}&groupBy=hour`, { token: checker.token });
+    expect(hours.body.rows.every((r: { key: string }) => /^[0-2][0-9]$/.test(r.key))).toBe(true);
+    expect((await api('GET', `/admin/reports/summary?from=${day}&to=${day}&groupBy=nope`, { token: checker.token })).status).toBe(400);
+
+    const o = await api('GET', `/admin/reports/overview?from=${day}&to=${day}`, { token: checker.token });
+    expect(o.status).toBe(200);
+    expect(o.body.series).toHaveLength(1);
+    expect(o.body.heatmap).toHaveLength(7);
+    expect(o.body.heatmap[0]).toHaveLength(24);
+    const cells = o.body.heatmap.flat().reduce((s: number, c: { count: number }) => s + c.count, 0);
+    expect(cells).toBe(o.body.totals.count);
+    expect(o.body.agents.activeInPeriod).toBeGreaterThanOrEqual(1);
+    expect(o.body.topAgents.length).toBeGreaterThanOrEqual(1);
+    expect(o.body.byCategory.length).toBeGreaterThan(0);
+    expect(o.body.previous.to < day).toBe(true);
+    expect((await api('GET', `/admin/reports/overview?from=${day}&to=2099-01-01`, { token: checker.token })).body.error.code).toBe('RANGE_TOO_LARGE');
+  });
+
+  // ================================================================ SMS (SMSala)
+  test('SMSala client: request shape, Arabic encoding, phone format and error handling', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    let reply: { status: number; body: string } = { status: 200, body: JSON.stringify([{ MessageId: 4321, OperationCode: 0, Status: 'Success', Remarks: 'Message Submitted' }]) };
+    const fakeFetch = (async (url: string, init: { body: string }) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return new Response(reply.body, { status: reply.status });
+    }) as unknown as typeof fetch;
+    const c = new SmsalaClient({ baseUrl: 'https://sms.example/', apiToken: 'tok-secret-123', senderId: 'PayHub', timeoutMs: 2000 }, fakeFetch);
+
+    const ar = await c.send('01012345678', 'كود التفعيل 123456', { type: 'OTP', reference: '77', callbackUrl: 'https://x/cb' });
+    expect(ar).toMatchObject({ ok: true, messageId: '4321', error: null, parts: 1 });
+    expect(calls[0]!.url).toBe('https://sms.example/SendSmsV2');
+    expect(calls[0]!.body).toEqual([{
+      apiToken: 'tok-secret-123', messageType: '3', messageEncoding: '8', destinationAddress: '201012345678',
+      sourceAddress: 'PayHub', messageText: 'كود التفعيل 123456', userReferenceId: '77', callBackUrl: 'https://x/cb',
+    }]);
+    await c.send('201112345678', 'hello', { type: 'TRANSACTIONAL', reference: '78' });
+    expect(calls[1]!.body).toMatchObject([{ messageType: '2', messageEncoding: '1', destinationAddress: '201112345678' }]);
+
+    reply = { status: 200, body: JSON.stringify([{ MessageId: null, OperationCode: 5, Status: 'Failed', Remarks: 'Insufficient balance' }]) };
+    expect(await c.send('01012345678', 'x', { type: 'OTP', reference: '79' })).toMatchObject({ ok: false, error: 'Insufficient balance' });
+    reply = { status: 500, body: 'oops' };
+    const e500 = await c.send('01012345678', 'x', { type: 'OTP', reference: '80' });
+    expect(e500.ok).toBe(false);
+    expect(e500.error).not.toContain('tok-secret-123');
+    reply = { status: 200, body: '<html>' };
+    expect((await c.send('01012345678', 'x', { type: 'OTP', reference: '81' })).ok).toBe(false);
+
+    expect(toInternational('0101-234-5678')).toBe('201012345678');
+    expect(() => toInternational('12')).toThrow();
+    expect(smsParts('a'.repeat(160))).toBe(1);
+    expect(smsParts('a'.repeat(161))).toBe(2);
+    expect(smsParts('ع'.repeat(70))).toBe(1);
+    expect(smsParts('ع'.repeat(71))).toBe(2);
+    expect(mapDlrStatus('Delivered')).toBe('DELIVERED');
+    expect(mapDlrStatus(5)).toBe('UNDELIVERED');
+  });
+
+  test('SMS log, signed delivery reports and the admin SMS page', async () => {
+    const sms = app.get(SmsService);
+    let ok = true;
+    sms.useClient(new SmsalaClient({ baseUrl: 'https://sms.example', apiToken: 'tok', senderId: 'PayHub', timeoutMs: 2000 },
+      (async () => new Response(JSON.stringify([ok
+        ? { MessageId: 9001, OperationCode: 0, Status: 'Success', Remarks: 'Message Submitted' }
+        : { MessageId: null, OperationCode: 3, Status: 'Failed', Remarks: 'Invalid sender' }]))) as unknown as typeof fetch));
+    const viaSmsala = (sms as unknown as { sendSmsala: (p: string, t: string, k: string) => Promise<void> }).sendSmsala.bind(sms);
+
+    await viaSmsala('01098765432', 'كلمة السر المؤقتة: abc123', 'PASSWORD');
+    const row = await db.db.selectFrom('sms_messages').selectAll().orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
+    expect(row).toMatchObject({ provider: 'smsala', purpose: 'PASSWORD', status: 'SUBMITTED', provider_msg_id: '9001', phone_masked: '010****432' });
+    // نص الرسالة مش متخزن في أي مكان
+    expect(JSON.stringify(row)).not.toContain('abc123');
+
+    ok = false;
+    await expect(viaSmsala('01098765432', 'x', 'OTP')).rejects.toMatchObject({ code: 'SMS_FAILED', status: 502 });
+    const failed = await db.db.selectFrom('sms_messages').select(['status', 'error']).orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
+    expect(failed).toEqual({ status: 'FAILED', error: 'Invalid sender' });
+
+    // تقرير الوصول: لازم توقيع الرابط صح
+    const sig = sms.callbackSig(row.id);
+    expect(sms.callbackUrl(row.id)).toContain(`/api/sms-callbacks/smsala/${row.id}/${sig}`);
+    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${'0'.repeat(40)}`, { body: { dlrStatus: 'Delivered' } })).status).toBe(404);
+    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { messageId: 1, dlrStatus: 'Delivered' } })).status).toBe(404);
+    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { messageId: 9001, operationCode: 0, status: 'Success', dlrStatus: 'Delivered' } })).body).toEqual({ ok: true, updated: true });
+    // تقرير متأخر "في الطريق" ما يرجعش الحالة لورا
+    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { dlrStatus: 'Enroute' } })).body).toEqual({ ok: true, updated: false });
+    expect((await db.db.selectFrom('sms_messages').select('status').where('id', '=', row.id).executeTakeFirstOrThrow()).status).toBe('DELIVERED');
+
+    const page = await api('GET', '/admin/sms', { token: maker.token });
+    expect(page.status).toBe(200);
+    expect(page.body.config).toMatchObject({ driver: 'console', tokenConfigured: expect.any(Boolean) });
+    expect(page.body.config).not.toHaveProperty('apiToken');
+    expect(page.body.items[0]).toMatchObject({ purpose: 'OTP', status: 'FAILED' });
+    expect(page.body.last24h.total).toBeGreaterThanOrEqual(2);
+    expect((await api('GET', '/admin/sms', { token: checker.token })).status).toBe(403);
+    expect((await api('POST', '/admin/sms/test', { token: checker.token, body: { phone: '01012345678' } })).status).toBe(403);
+    // في الاختبارات الإرسال بيروح للصندوق الوهمي
+    const t = await api('POST', '/admin/sms/test', { token: maker.token, body: { phone: '01012345678' } });
+    expect(t.body).toEqual({ ok: true, error: null });
+    expect(smsBox.at(-1)!.phone).toBe('01012345678');
   });
 
   test('refresh token rotation detects reuse and kills the session family', async () => {

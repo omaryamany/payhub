@@ -91,7 +91,7 @@ export class AgentsService {
       .leftJoin('admin_users as cb', 'cb.id', 'a.created_by')
       .select([
         'a.id', 'a.code', 'a.shop_name', 'a.phone_last4', 'a.governorate', 'a.city', 'a.status', 'a.tier_id',
-        't.name_ar as tier', 'la.balance', 'a.daily_limit', 'a.per_txn_limit', 'a.max_devices',
+        't.name_ar as tier', 'la.balance', 'la.overdraft_limit', 'a.daily_limit', 'a.per_txn_limit', 'a.max_devices',
         'a.kyc_reviewed_at', 'kr.full_name as kyc_reviewed_by', 'cb.full_name as created_by', 'a.created_by as created_by_id',
         'a.created_at', 'a.locked_until', 'a.pin_locked_until',
       ])
@@ -101,7 +101,21 @@ export class AgentsService {
     const devices = await this.database.db.selectFrom('agent_devices')
       .select(['id', 'model', 'os_version', 'app_version', 'status', 'approved_at', 'revoked_at', 'revoked_reason', 'last_seen_at', 'last_ip', 'created_at'])
       .where('agent_id', '=', id).orderBy('id', 'desc').execute();
-    return { ...a, balance: Number(a.balance ?? 0), daily_limit: Number(a.daily_limit), per_txn_limit: Number(a.per_txn_limit), devices };
+    const [docs, blocked, custom, pendingCredit] = await Promise.all([
+      this.database.db.selectFrom('agent_documents').select((eb) => eb.fn.countAll<number>().as('n')).where('agent_id', '=', id).where('deleted_at', 'is', null).executeTakeFirstOrThrow(),
+      this.database.db.selectFrom('agent_service_overrides').select((eb) => eb.fn.countAll<number>().as('n')).where('agent_id', '=', id).where('is_blocked', '=', true).executeTakeFirstOrThrow(),
+      this.database.db.selectFrom('agent_service_overrides').select((eb) => eb.fn.countAll<number>().as('n')).where('agent_id', '=', id).where('agent_bp', 'is not', null).executeTakeFirstOrThrow(),
+      this.database.db.selectFrom('agent_credit_changes').select(['id', 'new_limit', 'requested_by']).where('agent_id', '=', id).where('status', '=', 'PENDING').executeTakeFirst(),
+    ]);
+    const balance = Number(a.balance ?? 0);
+    const creditLimit = Number(a.overdraft_limit ?? 0);
+    const { overdraft_limit: _ol, ...rest } = a;
+    return {
+      ...rest, balance, credit_limit: creditLimit, available: balance + creditLimit,
+      daily_limit: Number(a.daily_limit), per_txn_limit: Number(a.per_txn_limit), devices,
+      counts: { documents: Number(docs.n), blockedServices: Number(blocked.n), customCommissions: Number(custom.n) },
+      pending_credit: pendingCredit ? { id: pendingCredit.id, new_limit: Number(pendingCredit.new_limit), requested_by: pendingCredit.requested_by } : null,
+    };
   }
 
   async create(adminId: number, input: CreateAgentInput, meta: RequestMeta) {
@@ -162,8 +176,13 @@ export class AgentsService {
       return { phone: this.crypto.decrypt(a.phone_enc, 'agents.phone'), password: pw };
     });
     // كلمة السر المؤقتة بتروح SMS للوكيل مباشرة — ما بتظهرش للموظف
-    await this.sms.send(phone, `تم تفعيل حسابك. كلمة السر المؤقتة: ${password}\nغيّرها أول ما تدخل.`);
-    return { status: 'ACTIVE' };
+    // لو الرسالة ما اتبعتتش: الحساب اتفعل خلاص، والموظف يبعت كلمة سر جديدة من "إعادة تعيين الدخول"
+    try {
+      await this.sms.send(phone, `تم تفعيل حسابك. كلمة السر المؤقتة: ${password}\nغيّرها أول ما تدخل.`, 'PASSWORD');
+      return { status: 'ACTIVE', smsSent: true };
+    } catch {
+      return { status: 'ACTIVE', smsSent: false };
+    }
   }
 
   async update(adminId: number, id: number, patch: { status?: 'ACTIVE' | 'SUSPENDED' | 'CLOSED'; tierId?: number; dailyLimit?: number; perTxnLimit?: number; maxDevices?: number }, meta: RequestMeta) {
@@ -177,6 +196,10 @@ export class AgentsService {
       if (patch.status === 'CLOSED') {
         const bal = await this.ledger.balance(trx, agentWalletCode(id));
         if (bal !== 0) throw Errors.conflict('BALANCE_NOT_ZERO', 'لازم رصيد المحفظة يكون صفر قبل قفل الحساب');
+        // الحساب المقفول مالوش آجل، وأي طلب آجل مفتوح بيتلغي
+        await trx.updateTable('ledger_accounts').set({ overdraft_limit: 0 }).where('code', '=', agentWalletCode(id)).execute();
+        await trx.updateTable('agent_credit_changes').set({ status: 'CANCELLED', decided_by: adminId, decided_at: new Date(), decision_note: 'الحساب اتقفل' })
+          .where('agent_id', '=', id).where('status', '=', 'PENDING').execute();
       }
       const daily = patch.dailyLimit ?? Number(a.daily_limit);
       const per = patch.perTxnLimit ?? Number(a.per_txn_limit);
@@ -237,7 +260,7 @@ export class AgentsService {
     }).where('id', '=', id).execute();
     await this.tokens.revokeAll('AGENT', id, 'CREDENTIALS_RESET');
     await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'agent.credentials_reset', targetType: 'agent', targetId: id, meta });
-    await this.sms.send(this.crypto.decrypt(a.phone_enc, 'agents.phone'), `كلمة السر المؤقتة الجديدة: ${pw}`);
+    await this.sms.send(this.crypto.decrypt(a.phone_enc, 'agents.phone'), `كلمة السر المؤقتة الجديدة: ${pw}`, 'PASSWORD');
   }
 
   tiers() {

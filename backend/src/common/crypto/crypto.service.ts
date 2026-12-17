@@ -37,15 +37,24 @@ export class CryptoService {
   }
 
   encrypt(plaintext: string, field: string): Buffer {
+    return this.encryptBytes(Buffer.from(plaintext, 'utf8'), field);
+  }
+
+  decrypt(blob: Buffer, field: string): string {
+    return this.decryptBytes(blob, field).toString('utf8');
+  }
+
+  /** نفس التشفير للملفات (مستندات KYC) — من غير تحويل لنص */
+  encryptBytes(data: Buffer, field: string): Buffer {
     const key = this.keys.get(this.activeKeyId)!;
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     cipher.setAAD(Buffer.from(field, 'utf8'));
-    const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const ct = Buffer.concat([cipher.update(data), cipher.final()]);
     return Buffer.concat([Buffer.from([this.activeKeyId]), iv, cipher.getAuthTag(), ct]);
   }
 
-  decrypt(blob: Buffer, field: string): string {
+  decryptBytes(blob: Buffer, field: string): Buffer {
     const keyId = blob[0]!;
     const key = this.keys.get(keyId);
     if (!key) throw new Error(`Unknown data key id ${keyId}`);
@@ -55,7 +64,7 @@ export class CryptoService {
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAAD(Buffer.from(field, 'utf8'));
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+    return Buffer.concat([decipher.update(ct), decipher.final()]);
   }
 
   /** فهرس أعمى للبحث: نفس القيمة = نفس الهاش، من غير ما نخزن القيمة نفسها */

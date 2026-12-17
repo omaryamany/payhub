@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { download, get, patch, post, qs } from '../api/client';
 import { AdjustmentModal } from './Finance';
+import { AgentCreditCard, AgentDocumentsCard, AgentServicesCard, BulkModal, TiersModal } from './AgentControls';
 import { useAuth } from '../auth/AuthContext';
 import {
   Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, date, money, toPiasters, useAction, useLoad,
@@ -12,7 +13,7 @@ interface AgentRow {
   status: string; tier: string; balance: number; created_at: string;
 }
 
-const GOVERNORATES = [
+export const GOVERNORATES = [
   'القاهرة', 'الجيزة', 'الإسكندرية', 'القليوبية', 'الشرقية', 'الدقهلية', 'الغربية', 'المنوفية', 'البحيرة', 'كفر الشيخ',
   'دمياط', 'بورسعيد', 'الإسماعيلية', 'السويس', 'الفيوم', 'بني سويف', 'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان',
   'البحر الأحمر', 'الوادي الجديد', 'مطروح', 'شمال سيناء', 'جنوب سيناء',
@@ -23,17 +24,24 @@ export function AgentsPage() {
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState(params.get('search') ?? '');
   const [creating, setCreating] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulk, setBulk] = useState(false);
+  const [tiers, setTiers] = useState(false);
   const status = params.get('status') ?? '';
   const page = Number(params.get('page') ?? 1);
   const { data, error, reload } = useLoad(
     () => get<{ items: AgentRow[]; total: number }>(`/admin/agents${qs({ status, page, search: params.get('search') })}`),
     [status, page, params.get('search')],
   );
+  const canBulk = can('agents.update');
   const set = (k: string, v: string) => { const p = new URLSearchParams(params); if (v) p.set(k, v); else p.delete(k); if (k !== 'page') p.delete('page'); setParams(p); };
 
   return (
     <>
-      <PageHeader title="الوكلاء" subtitle="المحلات ونقاط البيع" actions={can('agents.create') && <button className="btn primary" onClick={() => setCreating(true)}>+ وكيل جديد</button>} />
+      <PageHeader title="الوكلاء" subtitle="المحلات ونقاط البيع" actions={<>
+        <button className="btn" onClick={() => setTiers(true)}>شرائح العمولة</button>
+        {can('agents.create') && <button className="btn primary" onClick={() => setCreating(true)}>+ وكيل جديد</button>}
+      </>} />
       <Card>
         <form className="filters" onSubmit={(e) => { e.preventDefault(); set('search', search); }}>
           <input placeholder="بحث: اسم المحل، كود الوكيل، الموبايل، أو الرقم القومي" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -48,13 +56,24 @@ export function AgentsPage() {
         </form>
         <ErrorBox error={error} />
         {data && data.items.length === 0 && <Empty />}
+        {canBulk && selected.size > 0 && (
+          <div className="bulk-bar" role="region" aria-label="إجراءات جماعية">
+            <strong>{selected.size} محدد</strong>
+            <button className="btn sm primary" onClick={() => setBulk(true)}>إجراء جماعي…</button>
+            <button className="btn sm ghost" onClick={() => setSelected(new Set())}>إلغاء التحديد</button>
+          </div>
+        )}
         {data && data.items.length > 0 && (
           <>
             <table className="table">
-              <thead><tr><th>الكود</th><th>المحل</th><th>الموبايل</th><th>المنطقة</th><th>الشريحة</th><th>الرصيد</th><th>الحالة</th></tr></thead>
+              <thead><tr>{canBulk && <th className="check-col"><input type="checkbox" aria-label="تحديد كل الصفحة"
+                checked={data.items.every((a) => selected.has(a.id))}
+                onChange={(e) => { const n = new Set(selected); data.items.forEach((a) => (e.target.checked ? n.add(a.id) : n.delete(a.id))); setSelected(n); }} /></th>}<th>الكود</th><th>المحل</th><th>الموبايل</th><th>المنطقة</th><th>الشريحة</th><th>الرصيد</th><th>الحالة</th></tr></thead>
               <tbody>
                 {data.items.map((a) => (
-                  <tr key={a.id}>
+                  <tr key={a.id} className={selected.has(a.id) ? 'row-on' : ''}>
+                    {canBulk && <td className="check-col"><input type="checkbox" aria-label={`تحديد ${a.shop_name}`} checked={selected.has(a.id)}
+                      onChange={(e) => { const n = new Set(selected); if (e.target.checked) n.add(a.id); else n.delete(a.id); setSelected(n); }} /></td>}
                     <td><Link to={`/agents/${a.id}`} className="mono">{a.code}</Link></td>
                     <td>{a.shop_name}</td>
                     <td className="mono" dir="ltr">*******{a.phone_last4}</td>
@@ -70,6 +89,8 @@ export function AgentsPage() {
           </>
         )}
       </Card>
+      {bulk && <BulkModal ids={[...selected]} onClose={() => setBulk(false)} onDone={() => { setBulk(false); setSelected(new Set()); void reload(); }} />}
+      {tiers && <TiersModal onClose={() => setTiers(false)} />}
       {creating && <CreateAgentModal onClose={() => setCreating(false)} onCreated={() => { setCreating(false); void reload(); }} />}
     </>
   );
@@ -130,7 +151,8 @@ function CreateAgentModal({ onClose, onCreated }: { onClose: () => void; onCreat
 // ======================================================================= detail
 interface AgentDetail {
   id: number; code: string; shop_name: string; phone_last4: string; governorate: string; city: string; status: string;
-  tier_id: number; tier: string; balance: number; daily_limit: number; per_txn_limit: number; max_devices: number;
+  tier_id: number; tier: string; balance: number; credit_limit: number; available: number;
+  counts: { documents: number; blockedServices: number; customCommissions: number }; pending_credit: boolean; daily_limit: number; per_txn_limit: number; max_devices: number;
   kyc_reviewed_at: string | null; kyc_reviewed_by: string | null; created_by: string | null; created_at: string;
   locked_until: string | null; pin_locked_until: string | null;
   devices: { id: number; model: string | null; os_version: string | null; app_version: string | null; status: string; approved_at: string | null; last_seen_at: string | null; last_ip: string | null; revoked_reason: string | null }[];
@@ -164,8 +186,13 @@ export function AgentDetailPage() {
         actions={<>
           {a.status === 'PENDING_KYC' && can('agents.kyc') && (
             <button className="btn primary" disabled={act.busy} onClick={() => {
-              if (window.confirm('راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للوكيل كلمة سر مؤقتة SMS.')) {
-                void act.run(async () => { await post(`/admin/agents/${a.id}/kyc-approve`); await reload(); });
+              const docs = a.counts.documents;
+              if (window.confirm(`${docs ? `فيه ${docs} مستند مرفوع.` : 'تنبيه: مفيش أي مستند مرفوع!'} راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للوكيل كلمة سر مؤقتة SMS.`)) {
+                void act.run(async () => {
+                  const r = await post<{ smsSent?: boolean }>(`/admin/agents/${a.id}/kyc-approve`);
+                  if (r?.smsSent === false) window.alert('الوكيل اتفعّل، لكن رسالة كلمة السر ما وصلتش. استخدم "إعادة تعيين كلمة السر" بعد ما تتأكد من الـ SMS.');
+                  await reload();
+                });
               }
             }}>موافقة KYC وتفعيل</button>
           )}
@@ -178,7 +205,8 @@ export function AgentDetailPage() {
       <ErrorBox error={act.error} />
 
       <div className="tiles">
-        <div className="tile"><span className="muted">رصيد المحفظة</span><strong>{money(a.balance)}</strong></div>
+        <div className="tile"><span className="muted">رصيد المحفظة</span><strong className={a.balance < 0 ? 'neg' : ''}>{money(a.balance)}</strong>
+          {a.credit_limit > 0 && <small className="muted">آجل {money(a.credit_limit)} • متاح {money(a.available)}</small>}</div>
         <div className="tile"><span className="muted">الحالة</span><strong><Badge status={a.status} /></strong><small className="muted">الشريحة: {a.tier}</small></div>
         <div className="tile"><span className="muted">الحد اليومي</span><strong>{money(a.daily_limit)}</strong><small className="muted">للعملية: {money(a.per_txn_limit)}</small></div>
         <div className="tile"><span className="muted">KYC</span><strong className="small">{a.kyc_reviewed_by ?? '—'}</strong><small className="muted">{date(a.kyc_reviewed_at)}</small></div>
@@ -211,6 +239,13 @@ export function AgentDetailPage() {
           )}
         </Card>
       </div>
+
+      <div className="grid-2">
+        <AgentCreditCard agentId={a.id} status={a.status} />
+        <AgentDocumentsCard agentId={a.id} closed={a.status === 'CLOSED'} onChanged={() => void reload()} />
+      </div>
+
+      <AgentServicesCard agentId={a.id} closed={a.status === 'CLOSED'} onChanged={() => void reload()} />
 
       <Card title="الأجهزة المسجلة">
         {a.devices.length === 0 ? <Empty>لم يسجل الدخول من أي جهاز بعد</Empty> : (

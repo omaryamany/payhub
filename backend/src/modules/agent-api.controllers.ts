@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { AgentAuth, CurrentAgent, Signed, type AgentPrincipal } from '../common/auth/guards';
@@ -14,6 +14,7 @@ import { cairoDayStartUtc } from '../common/time';
 import { TopupsService } from './topups/topups.service';
 import { DisputesService } from './disputes/disputes.service';
 import { DisputeReason } from './ops-api.controllers';
+import { AnnouncementsService } from './agents/announcements.service';
 
 const InquiryBody = z.object({ serviceCode: z.string().max(50), billingAccount: z.string().min(3).max(40) }).strict();
 const PayBody = z.object({
@@ -43,6 +44,7 @@ export class AgentApiController {
     private readonly payments: PaymentsService,
     private readonly topups: TopupsService,
     private readonly disputes: DisputesService,
+    private readonly announcements: AnnouncementsService,
   ) {}
 
   @Get('me')
@@ -50,12 +52,29 @@ export class AgentApiController {
     const a = await this.database.db.selectFrom('agents as a').innerJoin('commission_tiers as t', 't.id', 'a.tier_id')
       .select(['a.code', 'a.shop_name', 'a.phone_last4', 'a.governorate', 'a.city', 'a.daily_limit', 'a.per_txn_limit', 't.name_ar as tier'])
       .where('a.id', '=', agent.id).executeTakeFirstOrThrow();
+    const w = await this.database.db.selectFrom('ledger_accounts').select(['balance', 'overdraft_limit'])
+      .where('code', '=', agentWalletCode(agent.id)).executeTakeFirstOrThrow();
+    const balance = Number(w.balance);
+    const creditLimit = Number(w.overdraft_limit);
     return {
       ...a,
       daily_limit: Number(a.daily_limit),
       per_txn_limit: Number(a.per_txn_limit),
-      balance: await this.ledger.balance(this.database.db, agentWalletCode(agent.id)),
+      balance,
+      // الآجل: المتاح للبيع = الرصيد + حد الآجل (الرصيد ممكن يبقى بالسالب لحد الحد ده)
+      credit_limit: creditLimit,
+      available: balance + creditLimit,
     };
+  }
+
+  @Get('announcements')
+  announcementsList(@CurrentAgent() agent: AgentPrincipal) {
+    return this.announcements.forAgent(agent.id);
+  }
+
+  @Post('announcements/:id/read') @HttpCode(204)
+  async announcementRead(@Param('id', ParseIntPipe) id: number, @CurrentAgent() agent: AgentPrincipal) {
+    await this.announcements.markRead(agent.id, id);
   }
 
   /**

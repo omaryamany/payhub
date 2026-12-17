@@ -64,8 +64,41 @@ export interface ProviderContext {
   timeoutMs: number;
 }
 
+/** حقل من بيانات الربط اللي المزود محتاجها — الواجهة بتبني الفورم منها */
+export interface ConfigField {
+  key: string;
+  label: string;
+  /** سري = بيتخزن مشفر وما بيرجعش للشاشة أبدًا (حتى مقنّع) */
+  secret: boolean;
+  required: boolean;
+  hint?: string;
+}
+
+/** نتيجة إشعار (callback) من المزود بعد التحقق من توقيعه */
+export interface CallbackResult {
+  publicRef: string;
+  providerRef?: string;
+  outcome: 'SUCCESS' | 'FAILED';
+  code?: string;
+  message?: string;
+  receiptData?: Record<string, string>;
+}
+
+export type CallbackParse = { ok: true; result: CallbackResult } | { ok: false; reason: string };
+
 export interface ProviderAdapter {
   readonly name: string;
+  /** اسم يظهر للموظف */
+  readonly label: string;
+  /** بيانات الربط المطلوبة — أي مفتاح برّاها بيترفض */
+  readonly configFields: ConfigField[];
+  /** اختبار اتصال من غير ما يحرك فلوس (تسجيل دخول / رصيد / ping) */
+  testConnection?(ctx: ProviderContext): Promise<{ ok: boolean; message?: string }>;
+  /**
+   * التحقق من إشعار المزود (توقيع + وقت) وقراءته.
+   * لازم يرفض أي طلب توقيعه مش سليم — ده باب مفتوح على الإنترنت.
+   */
+  parseCallback?(ctx: ProviderContext, headers: Record<string, string | undefined>, rawBody: Buffer): CallbackParse;
   inquire(ctx: ProviderContext, serviceCode: string, billingAccount: string): Promise<InquiryResult>;
   pay(ctx: ProviderContext, req: PayRequest): Promise<PayResult>;
   status(ctx: ProviderContext, publicRef: string, providerRef?: string | null): Promise<StatusResult>;

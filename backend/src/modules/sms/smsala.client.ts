@@ -1,0 +1,134 @@
+/**
+ * ربط SMSala (https://www.smsala.com/en/developers/sms-api)
+ *   إرسال:  POST {base}/SendSmsV2         — جسم JSON array، عنصر لكل مستلم
+ *   الحالة: POST {base}/Dlr/GetDetails    — { apiToken, messageId }
+ *   تقرير الوصول بيتبعت على callBackUrl لما الحالة تتعرف
+ *
+ * قواعد: التوكن ونص الرسالة ممنوع يظهروا في أي لوج أو رسالة خطأ.
+ */
+export interface SmsalaConfig {
+  baseUrl: string;
+  apiToken: string;
+  senderId: string;
+  timeoutMs: number;
+}
+
+export type SmsalaMessageType = 'PROMO' | 'TRANSACTIONAL' | 'OTP';
+const MESSAGE_TYPE: Record<SmsalaMessageType, string> = { PROMO: '1', TRANSACTIONAL: '2', OTP: '3' };
+// 1 = ASCII — 8 = UCS2 (يونيكود: لازم للعربي)
+const ENCODING_ASCII = '1';
+const ENCODING_UCS2 = '8';
+
+export interface SmsalaSendResult {
+  ok: boolean;
+  messageId: string | null;
+  /** سبب الفشل بالكلام (من غير أي بيانات سرية) */
+  error: string | null;
+  parts: number;
+  latencyMs: number;
+}
+
+export type DlrStatus = 'DELIVERED' | 'UNDELIVERED' | 'EXPIRED' | 'REJECTED' | 'SUBMITTED' | 'UNKNOWN';
+
+/** حالة تقرير الوصول من SMSala (نص أو رقم) لحالتنا */
+export function mapDlrStatus(v: unknown): DlrStatus {
+  const s = String(v ?? '').trim().toLowerCase();
+  switch (s) {
+    case 'delivered': case '2': return 'DELIVERED';
+    case 'undeliverable': case 'undelivered': case '5': return 'UNDELIVERED';
+    case 'expired': case '3': return 'EXPIRED';
+    case 'rejected': case '8': case 'deleted': case '4': return 'REJECTED';
+    case 'enroute': case '1': case 'accepted': case '6': case 'submitted': return 'SUBMITTED';
+    default: return 'UNKNOWN';
+  }
+}
+
+/** رقم مصري محلي (01xxxxxxxxx) → دولي من غير + (201xxxxxxxxx) زي ما SMSala طالب */
+export function toInternational(phone: string): string {
+  const d = phone.replace(/[^0-9]/g, '');
+  if (/^01[0125][0-9]{8}$/.test(d)) return `2${d}`;
+  if (/^201[0125][0-9]{8}$/.test(d)) return d;
+  if (/^00[1-9][0-9]{6,14}$/.test(d)) return d.slice(2);
+  if (/^[1-9][0-9]{7,14}$/.test(d)) return d;
+  throw new Error('Invalid phone number for SMS');
+}
+
+const isAscii = (t: string) => /^[\x20-\x7E\r\n]*$/.test(t);
+
+/** عدد أجزاء الرسالة (بيأثر على التكلفة) */
+export function smsParts(text: string): number {
+  if (isAscii(text)) return text.length <= 160 ? 1 : Math.ceil(text.length / 153);
+  const units = [...text].reduce((n, ch) => n + (ch.codePointAt(0)! > 0xffff ? 2 : 1), 0);
+  return units <= 70 ? 1 : Math.ceil(units / 67);
+}
+
+export class SmsalaClient {
+  constructor(private readonly cfg: SmsalaConfig, private readonly fetchImpl: typeof fetch = fetch) {}
+
+  private async post(path: string, body: unknown): Promise<unknown> {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), this.cfg.timeoutMs);
+    try {
+      const r = await this.fetchImpl(`${this.cfg.baseUrl.replace(/\/+$/, '')}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+        signal: ac.signal,
+      });
+      const text = await r.text();
+      if (!r.ok) throw new SmsalaError(`HTTP ${r.status}`);
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new SmsalaError('رد مش مفهوم من SMSala');
+      }
+    } catch (e) {
+      if (e instanceof SmsalaError) throw e;
+      throw new SmsalaError(ac.signal.aborted ? `SMSala ما ردش خلال ${this.cfg.timeoutMs / 1000} ثانية` : 'تعذر الاتصال بـ SMSala');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async send(phone: string, text: string, opts: { type: SmsalaMessageType; reference: string; callbackUrl?: string }): Promise<SmsalaSendResult> {
+    const started = Date.now();
+    const parts = smsParts(text);
+    const payload = [{
+      apiToken: this.cfg.apiToken,
+      messageType: MESSAGE_TYPE[opts.type],
+      messageEncoding: isAscii(text) ? ENCODING_ASCII : ENCODING_UCS2,
+      destinationAddress: toInternational(phone),
+      sourceAddress: this.cfg.senderId,
+      messageText: text,
+      userReferenceId: opts.reference,
+      ...(opts.callbackUrl ? { callBackUrl: opts.callbackUrl } : {}),
+    }];
+    try {
+      const res = await this.post('/SendSmsV2', payload);
+      const item = (Array.isArray(res) ? res[0] : res) as Record<string, unknown> | undefined;
+      const status = String(item?.Status ?? item?.status ?? '');
+      const op = Number(item?.OperationCode ?? item?.operationCode ?? -1);
+      const id = item?.MessageId ?? item?.messageId;
+      const remarks = String(item?.Remarks ?? item?.remarks ?? '').slice(0, 200);
+      const ok = status.toLowerCase() === 'success' && op === 0;
+      return {
+        ok, parts, latencyMs: Date.now() - started,
+        messageId: id == null || id === '' ? null : String(id).slice(0, 64),
+        error: ok ? null : remarks || `رفض من SMSala (كود ${Number.isFinite(op) ? op : '?'})`,
+      };
+    } catch (e) {
+      return { ok: false, messageId: null, parts, latencyMs: Date.now() - started, error: e instanceof Error ? e.message : 'خطأ غير معروف' };
+    }
+  }
+
+  /** حالة الوصول لرسالة (لو تقرير الوصول اتأخر) */
+  async status(messageId: string): Promise<DlrStatus> {
+    const res = await this.post('/Dlr/GetDetails', { apiToken: this.cfg.apiToken, messageId: Number(messageId) }) as {
+      IsSuccess?: boolean; ReturnData?: { DlrStatus?: unknown }[];
+    };
+    if (!res?.IsSuccess) throw new SmsalaError('SMSala رفض الاستعلام');
+    return mapDlrStatus(res.ReturnData?.[0]?.DlrStatus);
+  }
+}
+
+export class SmsalaError extends Error {}

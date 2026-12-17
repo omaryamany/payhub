@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { tipStyle } from './Charts';
 import { count, money } from './ui';
 
 export interface Point { day: string; count: number; volume: number }
@@ -64,7 +65,7 @@ export function VolumeChart({ points, range, label = 'حجم العمليات ا
           })}
         </svg>
         {h && hover !== null && (
-          <div className="tooltip" style={{ left: `${((padL + band * hover + band / 2) / W) * 100}%` }}>
+          <div className="tooltip" style={tipStyle(((padL + band * hover + band / 2) / W) * 100)}>
             <strong>{h.day}</strong>
             <span>{money(h.volume)}</span>
             <span className="muted">{count(h.count)} عملية</span>

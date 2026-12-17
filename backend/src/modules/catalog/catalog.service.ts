@@ -74,11 +74,15 @@ export class CatalogService {
       db.selectFrom('services as s')
         .innerJoin('agents as a', (j) => j.on('a.id', '=', agentId))
         .leftJoin('tier_commissions as tc', (j) => j.onRef('tc.service_id', '=', 's.id').onRef('tc.tier_id', '=', 'a.tier_id'))
+        .leftJoin('agent_service_overrides as o', (j) => j.onRef('o.service_id', '=', 's.id').on('o.agent_id', '=', agentId))
         .select([
           's.id', 's.category_id', 's.code', 's.name_ar', 's.description_ar', 's.kind', 's.pricing', 's.requires_inquiry', 's.input_label_ar',
           's.input_regex', 's.min_amount', 's.max_amount', 's.customer_fee', 's.sort_order', 'tc.agent_bp', 'tc.agent_fixed',
+          'o.agent_bp as custom_bp', 'o.agent_fixed as custom_fixed',
         ])
         .where('s.status', '=', 'ACTIVE')
+        // الخدمات المقفولة على الوكيل ده ما بتظهرلوش أصلًا
+        .where((eb) => eb.or([eb('o.is_blocked', 'is', null), eb('o.is_blocked', '=', false)]))
         .where((eb) => eb.exists(
           eb.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
             .select('ps.id').whereRef('ps.service_id', '=', 's.id').where('ps.status', '=', 'ACTIVE').where('p.status', '=', 'ACTIVE'),
@@ -112,7 +116,9 @@ export class CatalogService {
         code: r.code, name: r.name_ar, description: r.description_ar, kind: r.kind, pricing: r.pricing,
         requiresInquiry: Boolean(r.requires_inquiry), inputLabel: r.input_label_ar, inputRegex: r.input_regex,
         minAmount: Number(r.min_amount), maxAmount: Number(r.max_amount), fee: Number(r.customer_fee),
-        commission: { bp: r.agent_bp ?? 0, fixed: Number(r.agent_fixed ?? 0) },
+        commission: r.custom_bp != null
+          ? { bp: r.custom_bp, fixed: Number(r.custom_fixed ?? 0) }
+          : { bp: r.agent_bp ?? 0, fixed: Number(r.agent_fixed ?? 0) },
         ...(prods ? { products: prods } : {}),
       });
     }
@@ -374,6 +380,11 @@ export class CatalogService {
         const tiers = await trx.selectFrom('tier_commissions').select(['agent_bp', 'agent_fixed']).where('service_id', '=', serviceId).execute();
         if (tiers.some((t) => t.agent_bp > input.commissionBp || Number(t.agent_fixed) > input.commissionFixed)) {
           throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة شريحة وكلاء على الخدمة دي — عدّل عمولات الشرائح الأول');
+        }
+        const custom = await trx.selectFrom('agent_service_overrides').select(['agent_bp', 'agent_fixed'])
+          .where('service_id', '=', serviceId).where('agent_bp', 'is not', null).execute();
+        if (custom.some((t) => t.agent_bp! > input.commissionBp || Number(t.agent_fixed) > input.commissionFixed)) {
+          throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة خاصة لوكيل على الخدمة دي — عدّل العمولات الخاصة الأول');
         }
       }
       const values = {

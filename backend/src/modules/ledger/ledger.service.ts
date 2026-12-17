@@ -32,7 +32,7 @@ export const providerFloatCode = (providerId: number) => `PROVIDER_FLOAT:${provi
  * دفتر حسابات بالقيد المزدوج:
  *  - مجموع المدين = مجموع الدائن في كل قيد (وإلا يترفض)
  *  - الحسابات بتتقفل بـ SELECT ... FOR UPDATE بترتيب ثابت (id) لمنع الـ deadlock
- *  - الرصيد ما ينزلش تحت الصفر للحسابات الممنوعة (هنا + CHECK في الداتابيز)
+ *  - الرصيد ما ينزلش تحت الصفر للحسابات الممنوعة — أو تحت حد الآجل لو الوكيل ليه آجل (هنا + CHECK في الداتابيز)
  *  - (نوع القيد + المرجع) unique → نفس العملية ما تتقيدش مرتين أبدًا
  *  - لازم تتنادى جوه transaction
  */
@@ -55,13 +55,13 @@ export class LedgerService {
     const ids = [...new Set(lines.map((l) => l.accountId))].sort((a, b) => a - b);
     const accounts = await trx
       .selectFrom('ledger_accounts')
-      .select(['id', 'code', 'normal_side', 'balance', 'allow_negative'])
+      .select(['id', 'code', 'normal_side', 'balance', 'allow_negative', 'overdraft_limit'])
       .where('id', 'in', ids)
       .orderBy('id')
       .forUpdate()
       .execute();
     if (accounts.length !== ids.length) throw new Error('Ledger account not found');
-    const byId = new Map(accounts.map((a) => [a.id, { ...a, balance: Number(a.balance) }]));
+    const byId = new Map(accounts.map((a) => [a.id, { ...a, balance: Number(a.balance), overdraft_limit: Number(a.overdraft_limit) }]));
 
     const entry = await trx
       .insertInto('journal_entries')
@@ -80,7 +80,7 @@ export class LedgerService {
     for (const l of lines) {
       const acc = byId.get(l.accountId)!;
       acc.balance += l.direction === acc.normal_side ? l.amount : -l.amount;
-      if (!acc.allow_negative && acc.balance < 0) {
+      if (!acc.allow_negative && acc.balance + acc.overdraft_limit < 0) {
         throw new AppError(422, 'INSUFFICIENT_BALANCE', 'الرصيد غير كافي', { account: acc.code.split(':')[0] });
       }
       await trx

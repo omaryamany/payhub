@@ -91,7 +91,7 @@ export class AgentAuthService {
       expires_at: new Date(Date.now() + OTP_TTL_SEC * 1000),
     }).executeTakeFirstOrThrow();
 
-    await this.sms.send(phone, `كود تفعيل الجهاز: ${code}\nلا تشاركه مع أي حد. صالح 5 دقايق.`);
+    await this.sms.send(phone, `كود تفعيل الجهاز: ${code}\nلا تشاركه مع أي حد. صالح 5 دقايق.`, 'OTP');
     await this.audit.log({ actorType: 'AGENT', actorId: agent.id, action: 'agent.device_otp_sent', targetType: 'device', targetId: deviceId, meta });
     return { next: 'OTP' as const, challengeId: Number(ch.insertId), phoneHint: `*******${agent.phone_last4}` };
   }
