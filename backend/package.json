@@ -7,7 +7,7 @@
     "start": "node --env-file-if-exists=.env dist/main.js",
     "dev": "node --env-file=.env -r ts-node/register/transpile-only src/main.ts",
     "cli": "node --env-file=.env -r ts-node/register/transpile-only src/cli.ts",
-    "test": "NODE_ENV=test node --env-file=.env -r ts-node/register/transpile-only --test --test-concurrency=1 test/e2e.test.ts",
+    "test": "node --env-file=.env -r ./test/set-test-env.js -r ts-node/register/transpile-only --test --test-concurrency=1 test/e2e.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "license": "ISC",

@@ -21,6 +21,9 @@
 
 المتطلبات: Node 22+، Docker، Flutter 3.38+ (للتطبيق).
 
+> **على Windows:** أوامر `npm` كلها بتشتغل من PowerShell عادي. سكريبتات `.sh`
+> (`reset-dev-db.sh` و `build_web.sh`) شغّلها من **Git Bash**، و`cp` بدلها `Copy-Item` في PowerShell.
+
 ```bash
 # 1) قاعدة البيانات
 docker compose up -d mysql
