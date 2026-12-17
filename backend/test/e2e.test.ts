@@ -45,7 +45,7 @@ async function apiText(path: string, token: string) {
 
 const cairoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
-/** مدير جديد لكل تشغيل، بيدخل بالـ 2FA ويغير كلمة السر */
+/** مدير جديد لكل تشغيل: بيدخل بكلمة السر، يغيرها، وبعدين يفعّل التحقق الثنائي من "حسابي" */
 async function adminSession(roleCode: string) {
   const email = `${roleCode.toLowerCase()}.${run}.${randomInt(1e6)}@test.local`;
   const role = await db.db.selectFrom('roles').select('id').where('code', '=', roleCode).executeTakeFirstOrThrow();
@@ -55,25 +55,37 @@ async function adminSession(roleCode: string) {
     last_login_ip: null, allowed_ips: null,
   }).execute();
 
+  // التحقق الثنائي اختياري: من غير تفعيل الدخول بكلمة السر بس
   const l1 = await api('POST', '/admin/auth/login', { body: { email, password: 'TempPass123456' } });
-  expect(l1.body.next).toBe('TOTP_SETUP');
-  const secret = l1.body.secret as string;
-  const s1 = await api('POST', '/admin/auth/totp/setup', { body: { mfaToken: l1.body.mfaToken, code: authenticator.generate(secret) } });
-  expect(s1.status).toBe(200);
-  expect(s1.body.mustChangePassword).toBe(true);
+  expect(l1.body.next).toBe('DONE');
+  expect(l1.body.mustChangePassword).toBe(true);
+  expect(l1.body.refreshToken).toBeUndefined(); // بيتحط في كوكي httpOnly بس
   // قبل تغيير كلمة السر: ممنوع أي حاجة غير تغييرها
-  const blocked = await api('GET', '/admin/dashboard', { token: s1.body.accessToken });
+  const blocked = await api('GET', '/admin/dashboard', { token: l1.body.accessToken });
   expect(blocked.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
-  const cp = await api('POST', '/admin/auth/change-password', { token: s1.body.accessToken, body: { currentPassword: 'TempPass123456', newPassword: 'NewStrongPass2026' } });
+  const cp = await api('POST', '/admin/auth/change-password', { token: l1.body.accessToken, body: { currentPassword: 'TempPass123456', newPassword: 'NewStrongPass2026' } });
   expect(cp.status).toBe(204);
 
-  // دخول تاني: الكود اللي فات مينفعش يتستخدم تاني → نستنى الخطوة الجاية
+  // تفعيل التحقق من "حسابي": سر جديد، وأول كود صحيح بيفعّله
   const l2 = await api('POST', '/admin/auth/login', { body: { email, password: 'NewStrongPass2026' } });
-  expect(l2.body.next).toBe('TOTP');
-  const reused = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l2.body.mfaToken, code: authenticator.generate(secret) } });
+  expect(l2.body.next).toBe('DONE');
+  const t = l2.body.accessToken as string;
+  const start = await api('POST', '/admin/auth/2fa/start', { token: t });
+  const secret = start.body.secret as string;
+  expect(start.body.otpauthUrl).toContain('otpauth://totp/');
+  expect((await api('POST', '/admin/auth/2fa/enable', { token: t, body: { code: '000000' } })).body.error.code).toBe('INVALID_TOTP');
+  expect((await api('POST', '/admin/auth/2fa/enable', { token: t, body: { code: authenticator.generate(secret) } })).status).toBe(204);
+  expect((await api('GET', '/admin/auth/me', { token: t })).body.totp_enabled).toBe(true);
+  expect((await api('POST', '/admin/auth/logout', { token: t, headers: { 'x-requested-with': 'payhub-admin' } })).status).toBe(204);
+
+  // بعد التفعيل: الدخول محتاج الكود، والكود اللي اتستخدم في التفعيل مينفعش يتعاد
+  const l3 = await api('POST', '/admin/auth/login', { body: { email, password: 'NewStrongPass2026' } });
+  expect(l3.body.next).toBe('TOTP');
+  expect(l3.body.accessToken).toBeUndefined();
+  const reused = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l3.body.mfaToken, code: authenticator.generate(secret) } });
   expect(reused.body.error.code).toBe('INVALID_TOTP');
   await db.db.updateTable('admin_users').set({ totp_last_step: 0, failed_logins: 0 }).where('email', '=', email).execute();
-  const v = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l2.body.mfaToken, code: authenticator.generate(secret) } });
+  const v = await api('POST', '/admin/auth/totp/verify', { body: { mfaToken: l3.body.mfaToken, code: authenticator.generate(secret) } });
   expect(v.status).toBe(200);
   return { token: v.body.accessToken as string, email, secret };
 }
@@ -136,11 +148,25 @@ describe('PayHub end-to-end', () => {
   const device = new Device();
   const PIN = '482913';
 
-  test('admins log in with mandatory 2FA', async () => {
+  test('admins log in with password, 2FA is optional and can be turned on', async () => {
     maker = await adminSession('SUPER_ADMIN');
     checker = await adminSession('FINANCE');
     const me = await api('GET', '/admin/auth/me', { token: checker.token });
-    expect(me.body.role).toBe('FINANCE');
+    expect(me.body).toMatchObject({ role: 'FINANCE', totp_enabled: true, two_factor_required: false });
+  });
+
+  test('turning 2FA off needs the password and a fresh code', async () => {
+    const a = await adminSession('AUDITOR');
+    await db.db.updateTable('admin_users').set({ totp_last_step: 0 }).where('email', '=', a.email).execute();
+    const code = authenticator.generate(a.secret);
+    expect((await api('POST', '/admin/auth/2fa/disable', { token: a.token, body: { password: 'wrong-password', code } })).body.error.code).toBe('INVALID_CREDENTIALS');
+    expect((await api('POST', '/admin/auth/2fa/disable', { token: a.token, body: { password: 'NewStrongPass2026', code } })).status).toBe(204);
+    expect((await api('POST', '/admin/auth/2fa/disable', { token: a.token, body: { password: 'NewStrongPass2026', code } })).body.error.code).toBe('TWO_FACTOR_ALREADY_OFF');
+    const l = await api('POST', '/admin/auth/login', { body: { email: a.email, password: 'NewStrongPass2026' } });
+    expect(l.body.next).toBe('DONE');
+    const audit = await db.db.selectFrom('audit_logs').select('action').where('action', 'in', ['admin.totp_enabled', 'admin.totp_disabled'])
+      .where('actor_type', '=', 'ADMIN').where('actor_id', '=', (await db.db.selectFrom('admin_users').select('id').where('email', '=', a.email).executeTakeFirstOrThrow()).id).execute();
+    expect(audit.map((x) => x.action).sort()).toEqual(['admin.totp_disabled', 'admin.totp_enabled']);
   });
 
   test('wrong password locks after 5 attempts and does not reveal user existence', async () => {

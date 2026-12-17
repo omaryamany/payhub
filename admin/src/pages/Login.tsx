@@ -12,7 +12,7 @@ function LoginSide() {
       <div className="brand"><span className="brand-mark"><Icon name="bolt" size={18} /></span>PayHub</div>
       <h1>كل جنيه في المنظومة متسجّل، ومتوازن، وليه صاحب.</h1>
       <ul>
-        <li><Icon name="shield" />دخول بكلمة سر وكود تحقق من موبايلك</li>
+        <li><Icon name="shield" />دخول بكلمة سر، وكود تحقق من موبايلك لو فعّلته</li>
         <li><Icon name="users" />أي حركة فلوس محتاجة موافقة شخصين</li>
         <li><Icon name="book" />كل قرار بيتسجّل في سجل تدقيق ما يتعدلش</li>
       </ul>
@@ -25,7 +25,9 @@ type Step =
   | { kind: 'totp'; mfaToken: string }
   | { kind: 'setup'; mfaToken: string; otpauthUrl: string; secret: string };
 
-interface LoginRes { next: 'TOTP' | 'TOTP_SETUP'; mfaToken: string; otpauthUrl?: string; secret?: string }
+type LoginRes =
+  | { next: 'DONE'; accessToken: string }
+  | { next: 'TOTP' | 'TOTP_SETUP'; mfaToken: string; otpauthUrl?: string; secret?: string };
 
 export function LoginPage() {
   const { completeLogin } = useAuth();
@@ -45,6 +47,7 @@ export function LoginPage() {
     void run(async () => {
       const r = await post<LoginRes>('/admin/auth/login', { email, password });
       setPassword(''); // ما نسيبش كلمة السر في الذاكرة
+      if (r.next === 'DONE') return completeLogin(r.accessToken); // التحقق الثنائي مش مفعّل للحساب ده
       setStep(r.next === 'TOTP_SETUP'
         ? { kind: 'setup', mfaToken: r.mfaToken, otpauthUrl: r.otpauthUrl!, secret: r.secret! }
         : { kind: 'totp', mfaToken: r.mfaToken });

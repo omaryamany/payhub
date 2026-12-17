@@ -8,6 +8,8 @@ export interface Me {
   role: string;
   role_name: string;
   must_change_password: boolean;
+  totp_enabled: boolean;
+  two_factor_required: boolean;
   permissions: string[];
 }
 

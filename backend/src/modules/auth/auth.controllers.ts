@@ -18,6 +18,8 @@ const COOKIE_PATH = '/api/admin/auth';
 // --------------------------------------------------------------------- admin
 const LoginBody = z.object({ email: z.string().email().max(190), password: z.string().min(1).max(128) }).strict();
 const TotpBody = z.object({ mfaToken: z.string().max(2048), code: z.string().regex(/^[0-9]{6}$/) }).strict();
+const CodeBody = z.object({ code: z.string().regex(/^[0-9]{6}$/) }).strict();
+const DisableTwoFactorBody = z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^[0-9]{6}$/) }).strict();
 const ChangePasswordBody = z.object({ currentPassword: z.string().max(128), newPassword: z.string().max(128) }).strict();
 
 /** حماية CSRF للنقاط اللي بتعتمد على الكوكي: لازم هيدر مخصص (المتصفح ما يبعتهوش من موقع تاني بدون إذن CORS) */
@@ -32,8 +34,9 @@ export class AdminAuthController {
   @Post('login')
   @HttpCode(200)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  login(@Body(new ZodPipe(LoginBody)) b: z.infer<typeof LoginBody>, @Meta() meta: RequestMeta) {
-    return this.auth.login(b.email, b.password, meta);
+  async login(@Body(new ZodPipe(LoginBody)) b: z.infer<typeof LoginBody>, @Meta() meta: RequestMeta, @Res({ passthrough: true }) res: Response) {
+    const r = await this.auth.login(b.email, b.password, meta);
+    return r.next === 'DONE' ? this.withCookie(res, r) : r;
   }
 
   @Post('totp/verify')
@@ -90,6 +93,31 @@ export class AdminAuthController {
   async changePassword(@Body(new ZodPipe(ChangePasswordBody)) b: z.infer<typeof ChangePasswordBody>, @CurrentAdmin() admin: AdminPrincipal, @Meta() meta: RequestMeta, @Res({ passthrough: true }) res: Response) {
     await this.auth.changePassword(admin.id, b.currentPassword, b.newPassword, meta);
     res.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
+  }
+
+  // ---- التحقق الثنائي (اختياري) من صفحة "حسابي"
+  @Post('2fa/start')
+  @HttpCode(200)
+  @AdminAuth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  startTwoFactor(@CurrentAdmin() admin: AdminPrincipal) {
+    return this.auth.startTwoFactor(admin.id);
+  }
+
+  @Post('2fa/enable')
+  @HttpCode(204)
+  @AdminAuth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  enableTwoFactor(@Body(new ZodPipe(CodeBody)) b: z.infer<typeof CodeBody>, @CurrentAdmin() admin: AdminPrincipal, @Meta() meta: RequestMeta) {
+    return this.auth.enableTwoFactor(admin.id, b.code, meta);
+  }
+
+  @Post('2fa/disable')
+  @HttpCode(204)
+  @AdminAuth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  disableTwoFactor(@Body(new ZodPipe(DisableTwoFactorBody)) b: z.infer<typeof DisableTwoFactorBody>, @CurrentAdmin() admin: AdminPrincipal, @Meta() meta: RequestMeta) {
+    return this.auth.disableTwoFactor(admin.id, b.password, b.code, meta);
   }
 
   /** الـ refresh token بيتحط في كوكي httpOnly (الجافاسكريبت ما يقدرش يقراه) وما بيرجعش في الـ body */

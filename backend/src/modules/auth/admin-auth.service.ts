@@ -14,11 +14,15 @@ const LOCK_MINUTES = 15;
 authenticator.options = { window: 1, step: 30 };
 
 /**
- * دخول الإدارة على خطوتين (إلزامي):
- *   1) بريد + كلمة سر  → توكن مؤقت للخطوة التانية
- *   2) كود Google Authenticator (TOTP) → جلسة
- * أول دخول: لازم يفعّل التحقق الثنائي، وبعدين يغير كلمة السر المؤقتة.
+ * دخول الإدارة:
+ *   1) بريد + كلمة سر
+ *   2) لو الموظف مفعّل التحقق الثنائي: كود Google Authenticator (TOTP) → جلسة
+ *      لو مش مفعّله: الجلسة بتتعمل على طول بعد كلمة السر
+ * التحقق الثنائي اختياري لكل موظف (يفعّله أو يوقفه من "حسابي")،
+ * إلا لو ADMIN_2FA_REQUIRED=true فبيبقى إلزامي على الكل زي الأول.
  */
+export const twoFactorRequired = () => env().ADMIN_2FA_REQUIRED === 'true';
+
 @Injectable()
 export class AdminAuthService {
   constructor(
@@ -39,8 +43,12 @@ export class AdminAuthService {
       throw Errors.invalidCredentials();
     }
 
+    if (!user.totp_enabled && !twoFactorRequired()) {
+      // التحقق الثنائي مش مفعّل للموظف ده ومش إلزامي → جلسة على طول
+      return { next: 'DONE' as const, ...(await this.openSession(user.id, Boolean(user.must_change_password), meta, 'admin.login')) };
+    }
     if (!user.totp_enabled) {
-      // إعداد التحقق الثنائي لأول مرة
+      // إلزامي ولسه ما اتفعّلش: إعداده لأول مرة
       const secret = authenticator.generateSecret(20);
       await this.database.db.updateTable('admin_users')
         .set({ totp_secret_enc: this.crypto.encrypt(secret, 'admin.totp') }).where('id', '=', user.id).execute();
@@ -71,21 +79,72 @@ export class AdminAuthService {
       throw new AppError(401, 'INVALID_TOTP', 'كود التحقق غير صحيح');
     }
 
-    await this.database.db.updateTable('admin_users')
-      .set({
-        totp_enabled: true, totp_last_step: step, failed_logins: 0, locked_until: null,
-        last_login_at: new Date(), last_login_ip: meta.ip,
-      })
-      .where('id', '=', id).execute();
+    await this.database.db.updateTable('admin_users').set({ totp_enabled: true, totp_last_step: step }).where('id', '=', id).execute();
+    return this.openSession(id, Boolean(user.must_change_password), meta, setup ? 'admin.totp_enabled' : 'admin.login');
+  }
 
+  private async openSession(id: number, mustChangePassword: boolean, meta: RequestMeta, action: string) {
+    await this.database.db.updateTable('admin_users')
+      .set({ failed_logins: 0, locked_until: null, last_login_at: new Date(), last_login_ip: meta.ip })
+      .where('id', '=', id).execute();
     const session = await this.tokens.createSession({ subjectType: 'ADMIN', subjectId: id, meta });
-    await this.audit.log({ actorType: 'ADMIN', actorId: id, action: setup ? 'admin.totp_enabled' : 'admin.login', meta });
+    await this.audit.log({ actorType: 'ADMIN', actorId: id, action, meta });
     return {
-      accessToken: this.tokens.signAdmin({ sub: String(id), sid: session.sessionId, pwc: user.must_change_password }),
+      accessToken: this.tokens.signAdmin({ sub: String(id), sid: session.sessionId, pwc: mustChangePassword }),
       refreshToken: session.refreshToken,
       refreshExpiresAt: session.expiresAt,
-      mustChangePassword: Boolean(user.must_change_password),
+      mustChangePassword,
     };
+  }
+
+  // ================================================================ التحقق الثنائي من "حسابي"
+  /** خطوة 1: سر جديد يتمسح بالتطبيق (ما بيتفعّلش غير لما يتأكد بكود صحيح) */
+  async startTwoFactor(adminId: number) {
+    const u = await this.database.db.selectFrom('admin_users').select(['email', 'totp_enabled']).where('id', '=', adminId).executeTakeFirstOrThrow();
+    if (u.totp_enabled) throw Errors.conflict('TWO_FACTOR_ALREADY_ON', 'التحقق الثنائي مفعّل بالفعل');
+    const secret = authenticator.generateSecret(20);
+    await this.database.db.updateTable('admin_users')
+      .set({ totp_secret_enc: this.crypto.encrypt(secret, 'admin.totp'), totp_last_step: null }).where('id', '=', adminId).execute();
+    return { otpauthUrl: authenticator.keyuri(u.email, env().TOTP_ISSUER, secret), secret };
+  }
+
+  /** خطوة 2: أول كود صحيح من التطبيق بيفعّل التحقق */
+  async enableTwoFactor(adminId: number, code: string, meta: RequestMeta) {
+    const u = await this.database.db.selectFrom('admin_users').select(['totp_enabled', 'totp_secret_enc', 'failed_logins']).where('id', '=', adminId).executeTakeFirstOrThrow();
+    if (u.totp_enabled) throw Errors.conflict('TWO_FACTOR_ALREADY_ON', 'التحقق الثنائي مفعّل بالفعل');
+    if (!u.totp_secret_enc) throw Errors.badRequest('TWO_FACTOR_NOT_STARTED', 'ابدأ إعداد التحقق الأول');
+    const step = this.checkCode(u.totp_secret_enc, code, null);
+    if (step === null) {
+      await this.registerFailure(adminId, u.failed_logins, meta, 'totp_enable');
+      throw new AppError(400, 'INVALID_TOTP', 'كود التحقق غير صحيح');
+    }
+    await this.database.db.updateTable('admin_users').set({ totp_enabled: true, totp_last_step: step }).where('id', '=', adminId).execute();
+    await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'admin.totp_enabled', meta });
+  }
+
+  /** إيقاف التحقق: محتاج كلمة السر + كود حالي (عشان لو حد لقى الجهاز مفتوح ما يقدرش يوقفه) */
+  async disableTwoFactor(adminId: number, password: string, code: string, meta: RequestMeta) {
+    if (twoFactorRequired()) throw new AppError(403, 'TWO_FACTOR_REQUIRED', 'التحقق الثنائي إلزامي في النظام ده ومينفعش يتوقف');
+    const u = await this.database.db.selectFrom('admin_users').select(['password_hash', 'totp_enabled', 'totp_secret_enc', 'totp_last_step', 'failed_logins'])
+      .where('id', '=', adminId).executeTakeFirstOrThrow();
+    if (!u.totp_enabled || !u.totp_secret_enc) throw Errors.conflict('TWO_FACTOR_ALREADY_OFF', 'التحقق الثنائي مش مفعّل');
+    const okPassword = await verifySecret(u.password_hash, password);
+    const step = okPassword ? this.checkCode(u.totp_secret_enc, code, u.totp_last_step) : null;
+    if (!okPassword || step === null) {
+      await this.registerFailure(adminId, u.failed_logins, meta, 'totp_disable');
+      throw new AppError(400, 'INVALID_CREDENTIALS', 'كلمة السر أو الكود غير صحيح');
+    }
+    await this.database.db.updateTable('admin_users').set({ totp_enabled: false, totp_secret_enc: null, totp_last_step: null }).where('id', '=', adminId).execute();
+    await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'admin.totp_disabled', meta });
+  }
+
+  /** بيرجع رقم الخطوة لو الكود صحيح ومش مستخدم قبل كده، وإلا null */
+  private checkCode(secretEnc: Buffer, code: string, lastStep: number | bigint | null) {
+    const secret = this.crypto.decrypt(secretEnc, 'admin.totp');
+    const delta = /^[0-9]{6}$/.test(code) ? authenticator.checkDelta(code, secret) : null;
+    if (delta === null) return null;
+    const step = Math.floor(Date.now() / 30_000) + delta;
+    return lastStep != null && step <= Number(lastStep) ? null : step;
   }
 
   async refresh(refreshToken: string, meta: RequestMeta) {
@@ -122,9 +181,12 @@ export class AdminAuthService {
   async me(adminId: number, perms: Set<string>) {
     const u = await this.database.db
       .selectFrom('admin_users as u').innerJoin('roles as r', 'r.id', 'u.role_id')
-      .select(['u.id', 'u.email', 'u.full_name', 'u.must_change_password', 'r.code as role', 'r.name_ar as role_name'])
+      .select(['u.id', 'u.email', 'u.full_name', 'u.must_change_password', 'u.totp_enabled', 'r.code as role', 'r.name_ar as role_name'])
       .where('u.id', '=', adminId).executeTakeFirstOrThrow();
-    return { ...u, must_change_password: Boolean(u.must_change_password), permissions: [...perms].sort() };
+    return {
+      ...u, must_change_password: Boolean(u.must_change_password), totp_enabled: Boolean(u.totp_enabled),
+      two_factor_required: twoFactorRequired(), permissions: [...perms].sort(),
+    };
   }
 
   private async registerFailure(id: number, failed: number, meta: RequestMeta, stage: string) {

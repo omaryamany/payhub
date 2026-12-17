@@ -3,7 +3,7 @@
 ```
  تطبيق الوكيل (Flutter) ──HTTPS + توقيع Ed25519──┐
                                                   ▼
- لوحة الإدارة (React) ──HTTPS + 2FA──►  PayHub API (NestJS)  ──►  مزودين (فوري/أمان/… عبر Adapter)
+ لوحة الإدارة (React) ──HTTPS (+ 2FA)──►  PayHub API (NestJS)  ──►  مزودين (فوري/أمان/… عبر Adapter)
                                                   │
                                                   ▼
                                          MySQL 8.4 (دفتر قيود مزدوج)

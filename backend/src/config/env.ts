@@ -38,6 +38,9 @@ const schema = z.object({
 
   ADMIN_ORIGIN: z.string().url(),
   TOTP_ISSUER: z.string().default('PayHub'),
+  // التحقق الثنائي (Google Authenticator) لموظفي الإدارة: اختياري لكل موظف افتراضيًا.
+  // true = إلزامي على الكل (أي حد مش مفعّله هيتطلب منه يفعّله أول ما يدخل).
+  ADMIN_2FA_REQUIRED: z.enum(['true', 'false']).default('false'),
 
   SIGNATURE_MAX_SKEW_SEC: z.coerce.number().int().default(300),
   SMS_DRIVER: z.enum(['console', 'http']).default('console'),
