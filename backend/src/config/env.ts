@@ -88,7 +88,7 @@ export function env(): Env {
   if (e.NODE_ENV === 'production') {
     // TLS إجباري لأي قاعدة بيانات على الشبكة؛ نفس الجهاز (localhost) الاتصال ما بيخرجش منه
     if (e.DB_SSL !== 'true' && !isLocalHost(e.DB_HOST)) throw new Error('DB_SSL must be true in production (unless DB_HOST is localhost)');
-    if (e.SMS_DRIVER === 'console' && e.DEMO_MODE !== 'true') throw new Error('SMS_DRIVER=console is not allowed in production');
+    // مزود الرسائل بقى بيتظبط من لوحة الإدارة — التحقق إنه مش في وضع console بيحصل وقت الإرسال (SmsService)
     if (!e.ADMIN_ORIGIN.startsWith('https://')) throw new Error('ADMIN_ORIGIN must be https in production');
   }
   cached = e;

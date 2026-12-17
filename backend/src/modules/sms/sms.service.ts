@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Global, HttpCode, Injectable, Logger, Module, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Global, HttpCode, Injectable, Logger, Module, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -9,12 +9,13 @@ import { Database } from '../../common/db/database';
 import type { SmsStatus } from '../../common/db/types';
 import { AppError, Errors, ZodPipe } from '../../common/errors/errors';
 import { Meta, type RequestMeta } from '../../common/http/request-meta';
-import { env, isDemo } from '../../config/env';
+import { env, isDemo, isProd } from '../../config/env';
 import { mapDlrStatus, smsParts, SmsalaClient, toInternational, type SmsalaMessageType } from './smsala.client';
 
 /**
- * إرسال رسائل SMS.
- * - console: للتطوير/النسخة التجريبية بس (بيطبع الرسالة في اللوج) — ممنوع في الإنتاج الحقيقي (env.ts)
+ * إرسال رسائل SMS. المزود وإعداداته بتتظبط من لوحة الإدارة (جدول sms_settings، والتوكن متشفر)؛
+ * لو مفيش إعدادات متسجلة بيستخدم متغيرات البيئة كقيم احتياطية.
+ * - console: للتطوير/النسخة التجريبية بس (بيطبع الرسالة في اللوج) — ممنوع في الإنتاج الحقيقي
  * - smsala: مزود حقيقي. كل رسالة بتتسجل (من غير نصها) وحالة وصولها بتتحدث من تقرير المزود.
  *
  * في النسخة التجريبية (DEMO_MODE=true) مع console: آخر الرسائل بتتحفظ في الذاكرة 15 دقيقة
@@ -25,26 +26,103 @@ const OUTBOX_TTL_MS = 15 * 60_000;
 export type SmsPurpose = 'OTP' | 'PASSWORD' | 'TEST' | 'NOTICE';
 const TYPE_FOR: Record<SmsPurpose, SmsalaMessageType> = { OTP: 'OTP', PASSWORD: 'TRANSACTIONAL', TEST: 'TRANSACTIONAL', NOTICE: 'TRANSACTIONAL' };
 
+/** عنوان SMSala لازم يكون https وعلى دومين smsala.com — عشان التوكن ما يتبعتش لأي سيرفر تاني */
+export const SMSALA_URL = /^https:\/\/([a-z0-9-]+\.)*smsala\.com\/?$/i;
+export const SENDER_ID = /^[A-Za-z0-9 .\-]{2,11}$/;
+const CONFIG_TTL_MS = 30_000;
+
+export interface SmsConfig {
+  driver: 'console' | 'smsala';
+  senderId: string | null;
+  baseUrl: string;
+  token: string | null;
+  tokenLast4: string | null;
+  source: 'panel' | 'env';
+  updatedBy: string | null;
+  updatedAt: Date | null;
+}
+
+export interface SmsSettingsInput {
+  driver: 'console' | 'smsala';
+  senderId?: string | null;
+  baseUrl?: string;
+  /** فاضي/مش مبعوت = سيب التوكن الحالي */
+  apiToken?: string;
+}
+
 export const maskPhone = (phone: string) => `${phone.slice(0, 3)}****${phone.slice(-3)}`;
 
 @Injectable()
 export class SmsService {
   private readonly log = new Logger('SMS');
   private outbox: { to: string; text: string; at: Date }[] = [];
-  private client: SmsalaClient | null = null;
+  private client: { key: string; c: SmsalaClient } | null = null;
+  private testClient: SmsalaClient | null = null;
+  private cached: { at: number; cfg: SmsConfig } | null = null;
 
   constructor(private readonly database: Database, private readonly crypto: CryptoService) {}
 
-  private smsala(): SmsalaClient {
-    if (!this.client) {
-      const e = env();
-      this.client = new SmsalaClient({ baseUrl: e.SMSALA_BASE_URL, apiToken: e.SMSALA_API_TOKEN!, senderId: e.SMSALA_SENDER_ID!, timeoutMs: e.SMSALA_TIMEOUT_MS });
+  /** الإعدادات الفعّالة: من اللوحة لو متسجلة، وإلا من متغيرات البيئة. متخزنة 30 ثانية. */
+  async config(): Promise<SmsConfig> {
+    if (this.cached && Date.now() - this.cached.at < CONFIG_TTL_MS) return this.cached.cfg;
+    const row = await this.database.db.selectFrom('sms_settings as s').leftJoin('admin_users as u', 'u.id', 's.updated_by')
+      .select(['s.driver', 's.sender_id', 's.base_url', 's.token_enc', 's.token_last4', 's.updated_at', 'u.full_name'])
+      .where('s.id', '=', 1).executeTakeFirst();
+    const e = env();
+    const cfg: SmsConfig = row
+      ? {
+        driver: row.driver, senderId: row.sender_id, baseUrl: row.base_url,
+        token: row.token_enc ? this.crypto.decrypt(Buffer.from(row.token_enc), 'sms_settings.token') : null,
+        tokenLast4: row.token_last4, source: 'panel', updatedBy: row.full_name ?? null, updatedAt: row.updated_at,
+      }
+      : {
+        driver: e.SMS_DRIVER, senderId: e.SMSALA_SENDER_ID ?? null, baseUrl: e.SMSALA_BASE_URL,
+        token: e.SMSALA_API_TOKEN ?? null, tokenLast4: e.SMSALA_API_TOKEN ? e.SMSALA_API_TOKEN.slice(-4) : null,
+        source: 'env', updatedBy: null, updatedAt: null,
+      };
+    this.cached = { at: Date.now(), cfg };
+    return cfg;
+  }
+
+  private smsala(cfg: SmsConfig): SmsalaClient {
+    if (this.testClient) return this.testClient;
+    if (!cfg.token || !cfg.senderId) throw new AppError(503, 'SMS_NOT_CONFIGURED', 'مزود الرسائل مش متظبط — كمّل الإعدادات من صفحة الرسائل');
+    // العميل بيتعمل من جديد لو الإعدادات اتغيرت (التوكن/المرسل/العنوان)
+    const key = this.crypto.sha256(Buffer.from(`${cfg.baseUrl}|${cfg.senderId}|${cfg.token}`)).toString('hex');
+    if (this.client?.key !== key) {
+      this.client = { key, c: new SmsalaClient({ baseUrl: cfg.baseUrl, apiToken: cfg.token, senderId: cfg.senderId, timeoutMs: env().SMSALA_TIMEOUT_MS }) };
     }
-    return this.client;
+    return this.client.c;
   }
 
   /** للاختبارات: ربط عميل SMSala وهمي */
-  useClient(client: SmsalaClient) { this.client = client; }
+  useClient(client: SmsalaClient | null) { this.testClient = client; }
+
+  /** حفظ الإعدادات من لوحة الإدارة — التوكن الفاضي = سيب الحالي */
+  async saveSettings(adminId: number, input: SmsSettingsInput) {
+    const current = await this.database.db.selectFrom('sms_settings').select(['token_enc', 'token_last4']).where('id', '=', 1).executeTakeFirst();
+    const e = env();
+    const senderId = input.senderId?.trim() || null;
+    const baseUrl = (input.baseUrl?.trim() || e.SMSALA_BASE_URL).replace(/\/+$/, '');
+    const newToken = input.apiToken?.trim() || null;
+    if (senderId && !SENDER_ID.test(senderId)) throw Errors.badRequest('INVALID_SENDER_ID', 'اسم المرسل: حروف إنجليزي وأرقام من 2 لـ 11');
+    if (!SMSALA_URL.test(baseUrl)) throw Errors.badRequest('INVALID_BASE_URL', 'عنوان الـ API لازم يكون https على دومين smsala.com');
+    if (newToken && (newToken.length < 10 || newToken.length > 500 || /\s/.test(newToken))) throw Errors.badRequest('INVALID_TOKEN', 'التوكن شكله مش صحيح');
+    const tokenEnc = newToken ? this.crypto.encrypt(newToken, 'sms_settings.token') : current?.token_enc ? Buffer.from(current.token_enc) : null;
+    const tokenLast4 = newToken ? newToken.slice(-4) : current?.token_last4 ?? null;
+    if (input.driver === 'smsala' && (!senderId || !tokenEnc)) {
+      throw Errors.badRequest('SMS_INCOMPLETE', 'عشان تشغّل SMSala لازم التوكن واسم المرسل');
+    }
+    if (input.driver === 'console' && isProd() && !isDemo()) {
+      throw Errors.badRequest('CONSOLE_NOT_ALLOWED', 'وضع التطوير ممنوع في التشغيل الحقيقي — الرسائل لازم تتبعت فعلًا');
+    }
+    const values = { driver: input.driver, sender_id: senderId, base_url: baseUrl, token_enc: tokenEnc, token_last4: tokenLast4, updated_by: adminId };
+    await this.database.db.insertInto('sms_settings').values({ id: 1, ...values })
+      .onDuplicateKeyUpdate(values).execute();
+    this.cached = null;
+    this.client = null;
+    return { tokenChanged: !!newToken };
+  }
 
   /** توقيع رابط تقرير الوصول لكل رسالة — من غيره أي حد يقدر يغير حالة الرسائل */
   callbackSig(id: number): string {
@@ -61,16 +139,22 @@ export class SmsService {
    * عشان اللي بينادي يعرف إن الرسالة ما وصلتش (مثلاً كود التفعيل).
    */
   async send(phone: string, text: string, purpose: SmsPurpose = 'NOTICE'): Promise<void> {
-    if (env().SMS_DRIVER === 'console') {
+    const cfg = await this.config();
+    if (cfg.driver === 'console') {
+      if (isProd() && !isDemo()) {
+        this.log.error('SMS provider not configured — message NOT sent');
+        throw new AppError(503, 'SMS_NOT_CONFIGURED', 'مزود الرسائل مش متظبط — كمّل الإعدادات من صفحة الرسائل');
+      }
       const masked = maskPhone(phone);
       this.log.warn(`[DEV SMS] to ${masked}: ${text}`);
       if (isDemo()) this.outbox = [{ to: masked, text, at: new Date() }, ...this.recent()].slice(0, 20);
       return;
     }
-    await this.sendSmsala(phone, text, purpose);
+    await this.sendSmsala(phone, text, purpose, cfg);
   }
 
-  private async sendSmsala(phone: string, text: string, purpose: SmsPurpose) {
+  private async sendSmsala(phone: string, text: string, purpose: SmsPurpose, cfg?: SmsConfig) {
+    const client = this.smsala(cfg ?? await this.config());
     let intl: string;
     try {
       intl = toInternational(phone);
@@ -82,7 +166,7 @@ export class SmsService {
       status: 'SENDING', parts: smsParts(text),
     }).executeTakeFirstOrThrow();
     const id = Number(ins.insertId);
-    const r = await this.smsala().send(phone, text, { type: TYPE_FOR[purpose], reference: String(id), callbackUrl: this.callbackUrl(id) });
+    const r = await client.send(phone, text, { type: TYPE_FOR[purpose], reference: String(id), callbackUrl: this.callbackUrl(id) });
     await this.database.db.updateTable('sms_messages').set({
       status: r.ok ? 'SUBMITTED' : 'FAILED', provider_msg_id: r.messageId, error: r.error?.slice(0, 255) ?? null,
       latency_ms: r.latencyMs, parts: r.parts,
@@ -119,10 +203,11 @@ export class SmsService {
   async refreshStatus(id: number) {
     const msg = await this.database.db.selectFrom('sms_messages').select(['provider_msg_id', 'provider']).where('id', '=', id).executeTakeFirst();
     if (!msg) throw Errors.notFound('SMS');
-    if (!msg.provider_msg_id || msg.provider !== 'smsala' || env().SMS_DRIVER !== 'smsala') throw Errors.badRequest('NO_PROVIDER_ID', 'الرسالة دي مالهاش رقم عند المزود');
+    const cfg = await this.config();
+    if (!msg.provider_msg_id || msg.provider !== 'smsala' || cfg.driver !== 'smsala') throw Errors.badRequest('NO_PROVIDER_ID', 'الرسالة دي مالهاش رقم عند المزود');
     let status;
     try {
-      status = await this.smsala().status(msg.provider_msg_id);
+      status = await this.smsala(cfg).status(msg.provider_msg_id);
     } catch {
       throw new AppError(502, 'PROVIDER_UNREACHABLE', 'SMSala ما ردش — حاول تاني');
     }
@@ -133,6 +218,7 @@ export class SmsService {
   // ------------------------------------------------------------------ لوحة الإدارة
   async overview(q: { status?: string; page: number; pageSize: number }) {
     const e = env();
+    const cfg = await this.config();
     const db = this.database.db;
     let list = db.selectFrom('sms_messages');
     if (q.status) list = list.where('status', '=', q.status as SmsStatus);
@@ -147,12 +233,18 @@ export class SmsService {
     const s24 = Object.fromEntries(stats.map((s) => [s.status, Number(s.n)])) as Record<string, number>;
     const sent = Object.values(s24).reduce((a, b) => a + b, 0);
     return {
+      // التوكن نفسه عمره ما بيطلع — آخر 4 حروف بس للتعرّف عليه
       config: {
-        driver: e.SMS_DRIVER,
-        provider: e.SMS_DRIVER === 'smsala' ? 'SMSala' : 'وضع التطوير (اللوج)',
-        senderId: e.SMS_DRIVER === 'smsala' ? e.SMSALA_SENDER_ID ?? null : null,
-        tokenConfigured: Boolean(e.SMSALA_API_TOKEN),
-        baseUrl: e.SMS_DRIVER === 'smsala' ? e.SMSALA_BASE_URL : null,
+        driver: cfg.driver,
+        provider: cfg.driver === 'smsala' ? 'SMSala' : 'وضع التطوير (اللوج)',
+        senderId: cfg.senderId,
+        tokenConfigured: Boolean(cfg.token),
+        tokenLast4: cfg.tokenLast4,
+        baseUrl: cfg.baseUrl,
+        source: cfg.source,
+        updatedBy: cfg.updatedBy,
+        updatedAt: cfg.updatedAt,
+        consoleAllowed: !isProd() || isDemo(),
         callbackBase: `${(e.PUBLIC_BASE_URL ?? e.ADMIN_ORIGIN).replace(/\/+$/, '')}/api/sms-callbacks/smsala`,
         demo: isDemo(),
       },
@@ -167,6 +259,12 @@ export class SmsService {
   }
 }
 
+const SmsSettingsBody = z.object({
+  driver: z.enum(['console', 'smsala']),
+  senderId: z.string().trim().max(11).nullable().optional(),
+  baseUrl: z.string().trim().max(120).optional(),
+  apiToken: z.string().max(500).optional(),
+}).strict();
 const PhoneBody = z.object({ phone: z.string().regex(/^01[0125][0-9]{8}$/, 'رقم موبايل مصري') }).strict();
 const SmsQuery = z.object({
   status: z.enum(['SENDING', 'SUBMITTED', 'FAILED', 'DELIVERED', 'UNDELIVERED', 'EXPIRED', 'REJECTED', 'UNKNOWN']).optional(),
@@ -197,6 +295,17 @@ export class AdminSmsController {
   }
 
   /** رسالة تجريبية لرقم الموظف — للتأكد إن الربط شغال */
+  @Put('settings') @Perm('sms.manage')
+  async saveSettings(@Body(new ZodPipe(SmsSettingsBody)) b: z.infer<typeof SmsSettingsBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    const r = await this.sms.saveSettings(a.id, b);
+    // التوكن ما بيتسجلش — بس إنه اتغير
+    await this.audit.log({
+      actorType: 'ADMIN', actorId: a.id, action: 'sms.settings_updated', meta: m,
+      data: { driver: b.driver, senderId: b.senderId ?? null, baseUrl: b.baseUrl ?? null, tokenChanged: r.tokenChanged },
+    });
+    return { ok: true };
+  }
+
   @Post('test') @HttpCode(200) @Perm('sms.manage')
   async test(@Body(new ZodPipe(PhoneBody)) b: z.infer<typeof PhoneBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
     const at = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());

@@ -1154,6 +1154,57 @@ describe('PayHub end-to-end', () => {
     expect(smsBox.at(-1)!.phone).toBe('01012345678');
   });
 
+  test('SMS settings from the admin panel: encrypted token, validation, permissions, used for sending', async (t) => {
+    const sms = app.get(SmsService);
+    const calls: { body: unknown }[] = [];
+    sms.useClient(new SmsalaClient({ baseUrl: 'https://sms.example', apiToken: 'unused', senderId: 'X', timeoutMs: 2000 },
+      (async (_u: string, init: { body: string }) => {
+        calls.push({ body: JSON.parse(init.body) });
+        return new Response(JSON.stringify([{ MessageId: 777, OperationCode: 0, Status: 'Success', Remarks: 'ok' }]));
+      }) as unknown as typeof fetch));
+    t.after(async () => {
+      // رجوع لوضع التطوير عشان باقي الاختبارات (والتشغيل التاني) يفضلوا على console
+      await api('PUT', '/admin/sms/settings', { token: maker.token, body: { driver: 'console' } });
+      sms.useClient(null);
+    });
+    const put = (body: unknown, token = maker.token) => api('PUT', '/admin/sms/settings', { token, body });
+
+    expect((await put({ driver: 'smsala', senderId: 'PayHub', apiToken: 'tok-test-1234567890' }, checker.token)).status).toBe(403);
+    expect((await put({ driver: 'smsala', senderId: 'PayHub', baseUrl: 'https://evil.example.com', apiToken: 'tok-test-1234567890' })).body.error.code).toBe('INVALID_BASE_URL');
+    expect((await put({ driver: 'smsala', senderId: 'bad$id!', apiToken: 'tok-test-1234567890' })).body.error.code).toBe('INVALID_SENDER_ID');
+    expect((await put({ driver: 'smsala', senderId: 'PayHub', apiToken: 'has spaces in it' })).body.error.code).toBe('INVALID_TOKEN');
+    expect((await put({ driver: 'smsala', senderId: 'PayHub', apiToken: 'x', extra: 1 })).status).toBe(400);
+
+    const token = `tok-test-${Date.now()}`;
+    const ok = await put({ driver: 'smsala', senderId: 'PayHub', baseUrl: 'https://api.smsala.com', apiToken: token });
+    expect(ok.status).toBe(200);
+    // التوكن متشفر في القاعدة، ومش موجود في رد اللوحة ولا في سجل التدقيق
+    const row = await db.db.selectFrom('sms_settings').selectAll().where('id', '=', 1).executeTakeFirstOrThrow();
+    expect(row).toMatchObject({ driver: 'smsala', sender_id: 'PayHub', base_url: 'https://api.smsala.com', token_last4: token.slice(-4) });
+    expect(Buffer.from(row.token_enc!).toString('latin1')).not.toContain(token);
+    const page = await api('GET', '/admin/sms', { token: maker.token });
+    expect(page.body.config).toMatchObject({ driver: 'smsala', source: 'panel', senderId: 'PayHub', tokenConfigured: true, tokenLast4: token.slice(-4) });
+    expect(JSON.stringify(page.body)).not.toContain(token);
+    const audit = await db.db.selectFrom('audit_logs').select(['metadata']).where('action', '=', 'sms.settings_updated').orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
+    expect(JSON.stringify(audit.metadata)).not.toContain(token);
+    expect(JSON.stringify(audit.metadata)).toContain('"tokenChanged":true');
+
+    // الإرسال بيمشي على الإعدادات الجديدة (SMSala) فورًا
+    const before = await db.db.selectFrom('sms_messages').select((eb) => eb.fn.max('id').as('m')).executeTakeFirstOrThrow();
+    // الاختبارات بتستبدل sms.send بصندوق وهمي — هنا بننادي الدالة الحقيقية
+    await SmsService.prototype.send.call(sms, '01011112222', 'رسالة', 'NOTICE');
+    const sent = await db.db.selectFrom('sms_messages').selectAll().where('id', '>', Number(before.m ?? 0)).executeTakeFirstOrThrow();
+    expect(sent).toMatchObject({ status: 'SUBMITTED', provider_msg_id: '777', purpose: 'NOTICE' });
+    expect(calls.length).toBe(1);
+
+    // تعديل من غير توكن = التوكن القديم يفضل زي ما هو
+    expect((await put({ driver: 'smsala', senderId: 'PayHub2' })).status).toBe(200);
+    expect(await sms.config()).toMatchObject({ senderId: 'PayHub2', token, source: 'panel' });
+    // الرجوع لوضع التطوير مسموح في الاختبارات (مش إنتاج حقيقي)
+    expect((await put({ driver: 'console' })).status).toBe(200);
+    expect((await api('GET', '/admin/sms', { token: maker.token })).body.config).toMatchObject({ driver: 'console', tokenConfigured: true });
+  });
+
   test('refresh token rotation detects reuse and kills the session family', async () => {
     const r1 = await api('POST', '/agent/v1/auth/refresh', { body: { refreshToken: device.refresh, deviceUid: device.uid } });
     expect(r1.status).toBe(200);

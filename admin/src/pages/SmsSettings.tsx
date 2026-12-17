@@ -1,12 +1,16 @@
 import { useState } from 'react';
-import { get, post, qs } from '../api/client';
+import { get, post, put, qs } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Icon } from '../components/Icon';
 import { Card, Empty, ErrorBox, Field, PageHeader, Pager, count, date, useAction, useLoad } from '../components/ui';
 
 type SmsStatus = 'SENDING' | 'SUBMITTED' | 'FAILED' | 'DELIVERED' | 'UNDELIVERED' | 'EXPIRED' | 'REJECTED' | 'UNKNOWN';
+interface SmsConfig {
+  driver: 'console' | 'smsala'; provider: string; senderId: string | null; tokenConfigured: boolean; tokenLast4: string | null; baseUrl: string;
+  callbackBase: string; demo: boolean; source: 'panel' | 'env'; updatedBy: string | null; updatedAt: string | null; consoleAllowed: boolean;
+}
 interface SmsPage {
-  config: { driver: 'console' | 'smsala'; provider: string; senderId: string | null; tokenConfigured: boolean; baseUrl: string | null; callbackBase: string; demo: boolean };
+  config: SmsConfig;
   last24h: { total: number; byStatus: Record<string, number>; deliveryRate: number | null; failed: number };
   items: { id: number; provider: string; purpose: string; phone_masked: string; status: SmsStatus; provider_msg_id: string | null; error: string | null; parts: number | null; latency_ms: number | null; created_at: string; updated_at: string }[];
   total: number;
@@ -26,6 +30,7 @@ export function SmsSettingsPage() {
   const [page, setPage] = useState(1);
   const { data, error, reload } = useLoad(() => get<SmsPage>(`/admin/sms${qs({ status, page })}`), [status, page]);
   const [phone, setPhone] = useState('');
+  const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; error: string | null } | null>(null);
   const test = useAction();
   const act = useAction();
@@ -38,25 +43,27 @@ export function SmsSettingsPage() {
       <ErrorBox error={error ?? act.error} />
       {c && (
         <div className="grid-2">
-          <Card title="المزود">
-            <dl className="kv">
-              <dt>المزود</dt><dd><strong>{c.provider}</strong></dd>
-              {c.driver === 'smsala' && <>
-                <dt>اسم المرسل</dt><dd className="mono" dir="ltr">{c.senderId}</dd>
-                <dt>مفتاح الربط (API Token)</dt><dd>{c.tokenConfigured ? <span className="pos"><Icon name="check" size={14} /> متسجل في إعدادات السيرفر</span> : <span className="neg">مش متسجل</span>}</dd>
-                <dt>عنوان الـ API</dt><dd className="mono small" dir="ltr">{c.baseUrl}</dd>
-                <dt>تقارير الوصول</dt><dd className="mono small" dir="ltr">{c.callbackBase}/…</dd>
-              </>}
-            </dl>
-            {c.driver === 'console' && (
+          <Card title="المزود" actions={can('sms.manage') && !editing && <button className="btn ghost sm" onClick={() => setEditing(true)}>تعديل الإعدادات</button>}>
+            {editing ? <ProviderForm c={c} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); void reload(); }} /> : (
               <>
-                <div className="alert warn small">
-                  الرسائل مش بتتبعت فعليًا — بتتكتب في لوج السيرفر{c.demo ? ' وفي صفحة الرسائل التجريبية' : ''}. عشان تشغّل SMSala حط في إعدادات السيرفر:
-                </div>
-                <code dir="ltr" className="block">SMS_DRIVER=smsala{'\n'}SMSALA_API_TOKEN=…{'\n'}SMSALA_SENDER_ID=…</code>
+                <dl className="kv">
+                  <dt>المزود</dt><dd><strong>{c.provider}</strong></dd>
+                  <dt>اسم المرسل</dt><dd className="mono" dir="ltr">{c.senderId ?? '—'}</dd>
+                  <dt>مفتاح الربط (API Token)</dt><dd>{c.tokenConfigured
+                    ? <span className="pos"><Icon name="check" size={14} /> متسجل ومتشفر <span className="mono muted" dir="ltr">••••{c.tokenLast4}</span></span>
+                    : <span className="neg">مش متسجل</span>}</dd>
+                  <dt>عنوان الـ API</dt><dd className="mono small" dir="ltr">{c.baseUrl}</dd>
+                  <dt>تقارير الوصول</dt><dd className="mono small" dir="ltr">{c.callbackBase}/…</dd>
+                  <dt>آخر تعديل</dt><dd className="small">{c.source === 'panel' ? <>{c.updatedBy ?? '—'} — {date(c.updatedAt)}</> : <span className="muted">قيم افتراضية من إعدادات السيرفر</span>}</dd>
+                </dl>
+                {c.driver === 'console' && (
+                  <div className="alert warn small" style={{ marginTop: 12 }}>
+                    الرسائل مش بتتبعت فعليًا — بتتكتب في لوج السيرفر{c.demo ? ' وفي صفحة الرسائل التجريبية' : ''}.
+                    {can('sms.manage') ? ' اضغط "تعديل الإعدادات" وفعّل SMSala.' : ''}
+                  </div>
+                )}
               </>
             )}
-            <p className="muted small">مفتاح الربط بيتحط في متغيرات البيئة على السيرفر بس — عمره ما بيتخزن في القاعدة ولا بيظهر في اللوحة.</p>
           </Card>
           <Card title="رسالة تجريبية">
             {can('sms.manage') ? (
@@ -124,5 +131,51 @@ export function SmsSettingsPage() {
         )}
       </Card>
     </>
+  );
+}
+
+const BASE_URLS = ['https://api2.smsala.com', 'https://api.smsala.com'];
+
+/** إعدادات المزود — التوكن بيتبعت للسيرفر ويتشفر هناك، وما بيرجعش للشاشة تاني أبدًا */
+function ProviderForm({ c, onCancel, onSaved }: { c: SmsConfig; onCancel: () => void; onSaved: () => void }) {
+  const [driver, setDriver] = useState<SmsConfig['driver']>(c.driver);
+  const [senderId, setSenderId] = useState(c.senderId ?? '');
+  const [baseUrl, setBaseUrl] = useState(c.baseUrl);
+  const [token, setToken] = useState('');
+  const { busy, error, run } = useAction();
+  const urls = BASE_URLS.includes(c.baseUrl) ? BASE_URLS : [c.baseUrl, ...BASE_URLS];
+  return (
+    <form autoComplete="off" onSubmit={(e) => {
+      e.preventDefault();
+      if (driver === 'console' && c.driver === 'smsala' && !window.confirm('وقف الإرسال الحقيقي؟ الرسائل (أكواد التحقق وكلمات السر) مش هتوصل للتجار.')) return;
+      void run(async () => {
+        await put('/admin/sms/settings', { driver, senderId: senderId.trim() || null, baseUrl, ...(token.trim() ? { apiToken: token.trim() } : {}) });
+        onSaved();
+      });
+    }}>
+      <div className="seg-choice" role="radiogroup" aria-label="المزود">
+        <label className={driver === 'smsala' ? 'on' : ''}><input type="radio" name="driver" checked={driver === 'smsala'} onChange={() => setDriver('smsala')} /> SMSala (إرسال حقيقي)</label>
+        <label className={`${driver === 'console' ? 'on' : ''}${c.consoleAllowed ? '' : ' disabled'}`}>
+          <input type="radio" name="driver" disabled={!c.consoleAllowed} checked={driver === 'console'} onChange={() => setDriver('console')} /> وضع التطوير (من غير إرسال)
+        </label>
+      </div>
+      <Field label="اسم المرسل (Sender ID)" hint="الاسم المعتمد في حسابك على SMSala — حروف إنجليزي وأرقام لحد 11">
+        <input dir="ltr" maxLength={11} pattern="[A-Za-z0-9 .\-]{2,11}" required={driver === 'smsala'} value={senderId} onChange={(e) => setSenderId(e.target.value)} />
+      </Field>
+      <Field label="مفتاح الربط (API Token)" hint={c.tokenConfigured ? 'سيبه فاضي عشان يفضل المفتاح الحالي' : 'من لوحة SMSala ← API'}>
+        <input dir="ltr" type="password" autoComplete="new-password" spellCheck={false}
+          placeholder={c.tokenConfigured ? `•••••••• (الحالي ينتهي بـ ${c.tokenLast4})` : ''}
+          required={driver === 'smsala' && !c.tokenConfigured} value={token} onChange={(e) => setToken(e.target.value)} />
+      </Field>
+      <Field label="عنوان الـ API" hint="لو SMSala قالولك على عنوان تاني اختاره من هنا">
+        <select dir="ltr" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}>{urls.map((u) => <option key={u} value={u}>{u}</option>)}</select>
+      </Field>
+      <p className="muted small">🔒 المفتاح بيتشفر في قاعدة البيانات وما بيظهرش تاني لأي حد. التعديل بيتسجل في سجل التدقيق. بعد الحفظ ابعت رسالة تجريبية.</p>
+      <ErrorBox error={error} />
+      <div className="row-actions">
+        <button className="btn primary" disabled={busy}>{busy ? 'بيتحفظ…' : 'حفظ'}</button>
+        <button type="button" className="btn ghost" onClick={onCancel}>إلغاء</button>
+      </div>
+    </form>
   );
 }

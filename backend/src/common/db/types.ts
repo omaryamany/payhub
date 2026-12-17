@@ -487,6 +487,17 @@ export interface ProviderEventsTable {
 }
 
 export type SmsStatus = 'SENDING' | 'SUBMITTED' | 'FAILED' | 'DELIVERED' | 'UNDELIVERED' | 'EXPIRED' | 'REJECTED' | 'UNKNOWN';
+export interface SmsSettingsTable {
+  id: number;
+  driver: 'console' | 'smsala';
+  sender_id: string | null;
+  base_url: string;
+  token_enc: Buffer | null;
+  token_last4: string | null;
+  updated_by: number;
+  updated_at: Generated<Date>;
+}
+
 export interface SmsMessagesTable {
   id: Generated<number>; provider: string; purpose: 'OTP' | 'PASSWORD' | 'TEST' | 'NOTICE'; phone_masked: string; phone_hash: Buffer;
   status: Generated<SmsStatus>; provider_msg_id: string | null; error: string | null; parts: number | null; latency_ms: number | null;
@@ -534,6 +545,7 @@ export interface DB {
   announcement_reads: AnnouncementReadsTable;
   provider_events: ProviderEventsTable;
   sms_messages: SmsMessagesTable;
+  sms_settings: SmsSettingsTable;
 }
 
 export type Agent = Selectable<AgentsTable>;

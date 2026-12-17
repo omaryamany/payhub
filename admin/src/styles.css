@@ -493,3 +493,8 @@ code.block { display: block; white-space: pre; margin: -4px 0 12px; padding: 10p
 .hm-cell.on { outline: 2px solid var(--ink); outline-offset: 1px; }
 .hm-tip { position: absolute; bottom: 0; inset-inline-start: 0; font-size: .82rem; background: var(--ink); color: #fff; padding: 3px 10px; border-radius: 8px; }
 select.auto { width: auto; min-width: 160px; }
+.seg-choice { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.seg-choice label { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); cursor: pointer; font-weight: 600; font-size: .9rem; }
+.seg-choice label.on { border-color: var(--ink); background: var(--muted-bg); }
+.seg-choice label.disabled { opacity: .5; cursor: not-allowed; }
+.seg-choice input { accent-color: var(--ink); margin: 0; }
