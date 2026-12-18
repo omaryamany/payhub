@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Global, HttpCode, Injectable, Logger, Module, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
-import { timingSafeEqual } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service';
 import { AdminAuth, CurrentAdmin, Perm, type AdminPrincipal } from '../../common/auth/guards';
@@ -335,11 +335,13 @@ export class AdminSmsController {
 
   @Post('test') @HttpCode(200) @Perm('sms.manage')
   async test(@Body(new ZodPipe(PhoneBody)) b: z.infer<typeof PhoneBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
-    const at = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+    // شكل رسالة كود تحقق (زي ميزان برو على نفس الحساب): رسائل نوع OTP في مصر لازم يكون فيها كود.
+    // الكود عشوائي ومش بيتخزن ولا بيتستخدم في أي حاجة.
+    const code = String(randomInt(100000, 1000000));
     let ok = true;
     let error: string | null = null;
     try {
-      await this.sms.send(b.phone, `PayHub: رسالة تجريبية للتأكد من ربط الرسائل (${at})`, 'TEST');
+      await this.sms.send(b.phone, `كود التحقق التجريبي في PayHub هو: ${code}\nهذه رسالة اختبار فقط.`, 'TEST');
     } catch (e) {
       ok = false;
       error = e instanceof AppError ? e.messageAr : 'خطأ غير معروف';

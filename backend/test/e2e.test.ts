@@ -1184,6 +1184,7 @@ describe('PayHub end-to-end', () => {
     const t = await api('POST', '/admin/sms/test', { token: maker.token, body: { phone: '01012345678' } });
     expect(t.body).toEqual({ ok: true, error: null });
     expect(smsBox.at(-1)!.phone).toBe('01012345678');
+    expect(smsBox.at(-1)!.text).toMatch(/^كود التحقق التجريبي في PayHub هو: \d{6}\n/);
   });
 
   test('agent favorites and recent accounts: own numbers only, encrypted, soft delete', async (t) => {
