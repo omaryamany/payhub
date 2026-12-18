@@ -10,7 +10,7 @@ import type { SmsStatus } from '../../common/db/types';
 import { AppError, Errors, ZodPipe } from '../../common/errors/errors';
 import { Meta, type RequestMeta } from '../../common/http/request-meta';
 import { env, isDemo, isProd } from '../../config/env';
-import { mapDlrStatus, smsParts, SmsalaClient, toInternational, type SmsalaMessageType } from './smsala.client';
+import { dlrReason, mapDlrStatus, smsParts, SmsalaClient, toInternational, type SmsalaMessageType } from './smsala.client';
 
 /**
  * إرسال رسائل SMS. المزود وإعداداته بتتظبط من لوحة الإدارة (جدول sms_settings، والتوكن متشفر)؛
@@ -24,6 +24,13 @@ import { mapDlrStatus, smsParts, SmsalaClient, toInternational, type SmsalaMessa
 const OUTBOX_TTL_MS = 15 * 60_000;
 
 export type SmsPurpose = 'OTP' | 'PASSWORD' | 'TEST' | 'NOTICE';
+/** شرح عام لما SMSala ما يبعتش سبب */
+const DLR_HINT: Record<'UNDELIVERED' | 'EXPIRED' | 'REJECTED', string> = {
+  REJECTED: 'الشبكة رفضت الرسالة — غالبًا اسم المرسل مش متسجل لمصر عند SMSala، أو الرصيد خلص',
+  UNDELIVERED: 'ما وصلتش للموبايل — اتأكد إن الرقم شغال ومفيهوش حظر رسائل، وإن اسم المرسل متسجل لمصر',
+  EXPIRED: 'انتهت مهلتها من غير ما توصل — غالبًا الموبايل مقفول أو خارج التغطية',
+};
+
 const TYPE_FOR: Record<SmsPurpose, SmsalaMessageType> = { OTP: 'OTP', PASSWORD: 'TRANSACTIONAL', TEST: 'TRANSACTIONAL', NOTICE: 'TRANSACTIONAL' };
 
 /** عنوان SMSala لازم يكون https وعلى دومين smsala.com — عشان التوكن ما يتبعتش لأي سيرفر تاني */
@@ -196,7 +203,7 @@ export class SmsService {
     const status = mapDlrStatus(body.dlrStatus ?? body.DlrStatus);
     // حالة نهائية ما بترجعش لورا (تقرير متأخر "في الطريق" بعد "وصلت")
     if (status === 'UNKNOWN' || (status === 'SUBMITTED' && msg.status !== 'SENDING')) return { ok: true, updated: false };
-    await this.database.db.updateTable('sms_messages').set({ status, ...(status === 'DELIVERED' ? { error: null } : {}) }).where('id', '=', id).execute();
+    await this.saveDlr(id, status, dlrReason(body));
     return { ok: true, updated: true };
   }
 
@@ -205,14 +212,27 @@ export class SmsService {
     if (!msg) throw Errors.notFound('SMS');
     const cfg = await this.config();
     if (!msg.provider_msg_id || msg.provider !== 'smsala' || cfg.driver !== 'smsala') throw Errors.badRequest('NO_PROVIDER_ID', 'الرسالة دي مالهاش رقم عند المزود');
-    let status;
+    let r;
     try {
-      status = await this.smsala(cfg).status(msg.provider_msg_id);
+      r = await this.smsala(cfg).status(msg.provider_msg_id);
     } catch {
       throw new AppError(502, 'PROVIDER_UNREACHABLE', 'SMSala ما ردش — حاول تاني');
     }
-    if (status !== 'UNKNOWN') await this.database.db.updateTable('sms_messages').set({ status }).where('id', '=', id).execute();
-    return { status };
+    const error = r.status === 'UNKNOWN' ? null : await this.saveDlr(id, r.status, r.reason);
+    return { status: r.status, error };
+  }
+
+  /**
+   * يحفظ حالة الوصول ومعاها السبب لو الرسالة ما وصلتش.
+   * لو SMSala ما بعتش سبب بنكتب شرح عام للحالة عشان اللي بيراجع يعرف يبدأ منين.
+   */
+  private async saveDlr(id: number, status: SmsStatus, reason: string | null): Promise<string | null> {
+    const failed = status === 'UNDELIVERED' || status === 'EXPIRED' || status === 'REJECTED';
+    const error = status === 'DELIVERED' ? null : failed ? (reason ? `سبب SMSala: ${reason}` : DLR_HINT[status]) : undefined;
+    await this.database.db.updateTable('sms_messages')
+      .set({ status, ...(error !== undefined ? { error: error?.slice(0, 255) ?? null } : {}) })
+      .where('id', '=', id).execute();
+    return error ?? null;
   }
 
   // ------------------------------------------------------------------ لوحة الإدارة

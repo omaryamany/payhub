@@ -6,6 +6,9 @@
  */
 const BASE = import.meta.env.VITE_API_BASE ?? '/api';
 
+/** رابط لوجو قسم/خدمة بالبصمة (عام ومن غير تسجيل دخول) */
+export const logoUrl = (sha: string) => `${BASE}/catalog-logos/${sha}`;
+
 let accessToken: string | null = null;
 let refreshing: Promise<boolean> | null = null;
 let onSessionLost: (() => void) | null = null;

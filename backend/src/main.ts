@@ -32,6 +32,10 @@ export async function createApp() {
   const documentsJson = express.json({ limit: '5mb' });
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
     req.method === 'POST' && /^\/api\/admin\/agents\/\d+\/documents\/?$/.test(req.path) ? documentsJson(req, res, next) : next());
+  // لوجوهات الكتالوج (لحد 256 كيلو للصورة)
+  const logoJson = express.json({ limit: '400kb' });
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
+    req.method === 'POST' && /^\/api\/admin\/catalog\/(categories|services)\/\d+\/logo\/?$/.test(req.path) ? logoJson(req, res, next) : next());
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS

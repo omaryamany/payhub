@@ -49,12 +49,29 @@ class Me {
   int get perTxnLimit => (json['per_txn_limit'] as num).toInt();
 }
 
-class ServiceItem {
-  ServiceItem(this.json);
+/// فئة جاهزة بسعر ثابت (كروت شحن، كروت ألعاب)
+class ProductItem {
+  ProductItem(this.json);
   final Map<String, dynamic> json;
   String get code => json['code'] as String;
   String get name => json['name'] as String;
+  String? get description => json['description'] as String?;
+  int get price => (json['price'] as num).toInt();
+}
+
+class ServiceItem {
+  ServiceItem(this.json)
+      : products = ((json['products'] as List?) ?? const []).map((e) => ProductItem(e as Map<String, dynamic>)).toList();
+  final Map<String, dynamic> json;
+  final List<ProductItem> products;
+  String get code => json['code'] as String;
+  String get name => json['name'] as String;
+  String? get description => json['description'] as String?;
+  /// بصمة اللوجو اللي اترفع من لوحة الإدارة (لو موجود)
+  String? get logo => json['logo'] as String?;
   String get kind => json['kind'] as String;
+  /// AMOUNT = مبلغ مفتوح، PRODUCTS = يختار فئة
+  bool get hasProducts => json['pricing'] == 'PRODUCTS' && products.isNotEmpty;
   bool get requiresInquiry => json['requiresInquiry'] as bool;
   String get inputLabel => json['inputLabel'] as String;
   RegExp get inputRegex => RegExp(json['inputRegex'] as String);
@@ -75,6 +92,53 @@ class Category {
   String? get icon => json['icon'] as String?;
 }
 
+/// عقدة في شجرة الكتالوج: قسم رئيسي (شحن الموبايل) ← شركة (فودافون) ← خدمات
+class CatalogNode {
+  CatalogNode(this.json)
+      : services = ((json['services'] as List?) ?? const []).map((e) => ServiceItem(e as Map<String, dynamic>)).toList(),
+        children = ((json['children'] as List?) ?? const []).map((e) => CatalogNode(e as Map<String, dynamic>)).toList();
+  final Map<String, dynamic> json;
+  final List<ServiceItem> services;
+  final List<CatalogNode> children;
+  String get code => json['code'] as String;
+  String get name => json['name'] as String;
+  String? get icon => json['icon'] as String?;
+  String? get logo => json['logo'] as String?;
+  String? get description => json['description'] as String?;
+
+  /// كل الخدمات جوه القسم ده وأقسامه الفرعية
+  Iterable<ServiceItem> get allServices sync* {
+    yield* services;
+    for (final c in children) {
+      yield* c.allServices;
+    }
+  }
+
+  bool get isEmpty => allServices.isEmpty;
+}
+
+class Favorite {
+  Favorite(this.json);
+  final Map<String, dynamic> json;
+  int get id => (json['id'] as num).toInt();
+  String get serviceCode => json['service']['code'] as String;
+  String get serviceName => json['service']['name'] as String;
+  String get kind => json['service']['kind'] as String;
+  bool get active => json['service']['active'] as bool? ?? true;
+  String get account => json['account'] as String;
+  String? get label => json['label'] as String?;
+}
+
+class RecentAccount {
+  RecentAccount(this.json);
+  final Map<String, dynamic> json;
+  String get account => json['account'] as String;
+  int get lastAmount => (json['lastAmount'] as num).toInt();
+  int get count => (json['count'] as num).toInt();
+  int? get favoriteId => (json['favoriteId'] as num?)?.toInt();
+  String? get label => json['label'] as String?;
+}
+
 class TxView {
   TxView(this.json);
   final Map<String, dynamic> json;
@@ -82,6 +146,7 @@ class TxView {
   String get status => json['status'] as String; // SUCCESS | FAILED | PENDING
   String get serviceName => json['service']['name'] as String;
   String get serviceCode => json['service']['code'] as String;
+  String? get productName => json['product']?['name'] as String?;
   String get account => json['account'] as String;
   int get amount => (json['amount'] as num).toInt();
   int get fee => (json['fee'] as num).toInt();

@@ -7,6 +7,8 @@ import '../theme.dart';
 import 'history_screen.dart';
 import 'pay_screen.dart';
 import 'profile_screen.dart';
+import 'catalog_screens.dart';
+import 'favorites_screen.dart';
 import 'services_screens.dart';
 import 'wallet_screen.dart';
 import 'widgets.dart';
@@ -32,8 +34,9 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: IndexedStack(index: _tab, children: [
-        HomeTab(onSeeAll: () => _go(1), onWallet: () => _go(2)),
+        HomeTab(onSeeAll: () => _go(1), onWallet: () => _go(3)),
         const HistoryTab(),
+        const FavoritesTab(),
         const WalletTab(),
         const ProfileTab(),
       ]),
@@ -45,6 +48,7 @@ class _HomeShellState extends State<HomeShell> {
           destinations: const [
             NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'الرئيسية'),
             NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long_rounded), label: 'العمليات'),
+            NavigationDestination(icon: Icon(Icons.star_outline_rounded), selectedIcon: Icon(Icons.star_rounded), label: 'المفضلة'),
             NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet_rounded), label: 'المحفظة'),
             NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'حسابي'),
           ],
@@ -113,17 +117,12 @@ class _HomeTabState extends State<HomeTab> {
       child: CustomScrollView(slivers: [
         SliverToBoxAdapter(child: _Header(onTopup: () => showTopupSheet(context), onStatement: widget.onWallet)),
         if (_error != null && s == null) SliverToBoxAdapter(child: ErrorRetry(error: _error!, onRetry: _load)),
-        if (s != null) ...[
-          SliverToBoxAdapter(child: _TodayStats(s: s)),
-          SliverToBoxAdapter(child: _WeekChart(s: s)),
-        ] else if (_error == null)
-          const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))),
         SliverToBoxAdapter(
           child: ListenableBuilder(
             listenable: CatalogStore.instance,
             builder: (context, _) {
               final store = CatalogStore.instance;
-              if (store.categories.isEmpty) {
+              if (store.roots.isEmpty) {
                 if (store.error != null) return ErrorRetry(error: store.error!, onRetry: () => store.load(force: true));
                 return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
               }
@@ -144,21 +143,16 @@ class _HomeTabState extends State<HomeTab> {
                     ]),
                   ),
                 ],
-                for (final c in store.categories) ...[
-                  SectionTitle(
-                    c.name,
-                    action: c.services.length > 8 ? 'الكل' : null,
-                    onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CategoryScreen(category: c))),
-                  ),
-                  Panel(
-                    padding: const EdgeInsets.fromLTRB(6, 14, 6, 4),
-                    child: ServiceGrid(services: c.services.take(8).toList(), onTap: _openPay),
-                  ),
-                ],
+                const SectionTitle('الخدمات'),
+                CategoryGrid(nodes: store.roots),
               ]);
             },
           ),
         ),
+        if (s != null) ...[
+          SliverToBoxAdapter(child: _TodayStats(s: s)),
+          SliverToBoxAdapter(child: _WeekChart(s: s)),
+        ],
         if (_recent != null) ...[
           SliverToBoxAdapter(child: SectionTitle('آخر العمليات', action: _recent!.isEmpty ? null : 'عرض الكل', onAction: widget.onSeeAll)),
           SliverToBoxAdapter(
@@ -288,7 +282,7 @@ class _TodayStats extends StatelessWidget {
   Widget build(BuildContext context) {
     final used = s.dailyLimit == 0 ? 0.0 : s.usedToday / s.dailyLimit;
     return Padding(
-      padding: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.only(top: 24),
       child: Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('النهارده', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
@@ -327,13 +321,13 @@ class _Stat extends StatelessWidget {
   final String value;
   final Color? color;
   @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: const TextStyle(fontSize: 12, color: AppColors.text2)),
+  Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: const TextStyle(fontSize: 12, color: AppColors.text2, height: 1.3)),
         const SizedBox(height: 2),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: AlignmentDirectional.centerStart,
-          child: Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: color)),
+          child: Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: color, height: 1.35)),
         ),
       ]);
 }

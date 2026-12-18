@@ -15,6 +15,7 @@ import { TopupsService } from './topups/topups.service';
 import { DisputesService } from './disputes/disputes.service';
 import { DisputeReason } from './ops-api.controllers';
 import { AnnouncementsService } from './agents/announcements.service';
+import { FavoritesService } from './agents/favorites.service';
 
 const InquiryBody = z.object({ serviceCode: z.string().max(50), billingAccount: z.string().min(3).max(40) }).strict();
 const PayBody = z.object({
@@ -27,6 +28,13 @@ const PayBody = z.object({
   inquiryToken: z.string().max(2048).optional(),
 }).strict();
 const AgentDispute = z.object({ ref: z.string().trim().regex(/^TX[A-Za-z0-9]{14}$/), reason: DisputeReason, description: z.string().trim().min(5).max(500) }).strict();
+const FavoriteBody = z.object({
+  serviceCode: z.string().max(50),
+  account: z.string().trim().min(3).max(40),
+  label: z.string().trim().max(40).optional(),
+}).strict();
+const FavoriteLabel = z.object({ label: z.string().trim().max(40).nullable() }).strict();
+const RecentQuery = z.object({ service: z.string().max(50) }).strict();
 const TopupRequest = z.object({
   amount: z.number().int().positive().max(100_000_000),
   method: z.enum(['BANK_TRANSFER', 'INSTAPAY', 'CASH_DEPOSIT']),
@@ -45,6 +53,7 @@ export class AgentApiController {
     private readonly topups: TopupsService,
     private readonly disputes: DisputesService,
     private readonly announcements: AnnouncementsService,
+    private readonly favorites: FavoritesService,
   ) {}
 
   @Get('me')
@@ -70,6 +79,32 @@ export class AgentApiController {
   @Get('announcements')
   announcementsList(@CurrentAgent() agent: AgentPrincipal) {
     return this.announcements.forAgent(agent.id);
+  }
+
+  // ---------- المفضلة وآخر الأرقام
+  @Get('favorites')
+  favoritesList(@CurrentAgent() agent: AgentPrincipal) {
+    return this.favorites.list(agent.id);
+  }
+
+  @Post('favorites') @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  favoriteAdd(@Body(new ZodPipe(FavoriteBody)) b: z.infer<typeof FavoriteBody>, @CurrentAgent() agent: AgentPrincipal) {
+    return this.favorites.add(agent.id, b);
+  }
+
+  @Post('favorites/:id/rename') @HttpCode(204)
+  async favoriteRename(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(FavoriteLabel)) b: z.infer<typeof FavoriteLabel>, @CurrentAgent() agent: AgentPrincipal) {
+    await this.favorites.rename(agent.id, id, b.label);
+  }
+
+  @Post('favorites/:id/delete') @HttpCode(204)
+  async favoriteDelete(@Param('id', ParseIntPipe) id: number, @CurrentAgent() agent: AgentPrincipal) {
+    await this.favorites.remove(agent.id, id);
+  }
+
+  @Get('recent-accounts')
+  recentAccounts(@Query(new ZodPipe(RecentQuery)) q: z.infer<typeof RecentQuery>, @CurrentAgent() agent: AgentPrincipal) {
+    return this.favorites.recent(agent.id, q.service);
   }
 
   @Post('announcements/:id/read') @HttpCode(204)

@@ -9,6 +9,8 @@ class CatalogStore extends ChangeNotifier {
   static final instance = CatalogStore._();
 
   List<Category> categories = const [];
+  /// الشجرة: الأقسام الرئيسية وجواها الشركات/الأقسام الفرعية
+  List<CatalogNode> roots = const [];
   Object? error;
   bool loading = false;
   Future<void>? _inflight;
@@ -34,6 +36,12 @@ class CatalogStore extends ChangeNotifier {
       try {
         final r = await Session.instance.api.get('/agent/v1/catalog');
         categories = (r['items'] as List).map((e) => Category(e as Map<String, dynamic>)).toList();
+        roots = ((r['tree'] as List?) ?? const [])
+            .map((e) => CatalogNode(e as Map<String, dynamic>))
+            .where((n) => !n.isEmpty)
+            .toList();
+        // سيرفر قديم من غير شجرة: كل قسم يبقى عقدة لوحده
+        if (roots.isEmpty) roots = categories.map((c) => CatalogNode({...c.json, 'children': const []})).toList();
       } catch (e) {
         error = e;
       } finally {
@@ -46,6 +54,7 @@ class CatalogStore extends ChangeNotifier {
 
   void clear() {
     categories = const [];
+    roots = const [];
     error = null;
   }
 }

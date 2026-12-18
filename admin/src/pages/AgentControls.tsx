@@ -156,7 +156,7 @@ interface Doc {
 const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} م.ب` : `${Math.max(1, Math.round(n / 1024))} ك.ب`);
 
 /** قراءة الملف كـ base64 (من غير prefix الـ data URL) */
-function readBase64(f: File): Promise<string> {
+export function readBase64(f: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).split(',')[1] ?? '');

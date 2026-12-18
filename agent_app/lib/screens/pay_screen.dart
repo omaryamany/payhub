@@ -5,9 +5,11 @@ import 'package:uuid/uuid.dart';
 
 import '../core/api_client.dart';
 import '../core/catalog_store.dart';
+import '../core/favorites_store.dart';
 import '../core/models.dart';
 import '../core/session.dart';
 import '../theme.dart';
+import 'favorites_screen.dart';
 import 'widgets.dart';
 
 /// تنفيذ خدمة: رقم العميل → (استعلام لو فاتورة) → المبلغ → مراجعة → PIN → إيصال
@@ -24,6 +26,8 @@ class _PayScreenState extends State<PayScreen> {
   late final _account = TextEditingController(text: widget.account);
   final _amount = TextEditingController();
   Map<String, dynamic>? _inquiry;
+  ProductItem? _product;
+  List<RecentAccount> _recent = const [];
   bool _busy = false;
 
   /// مفتاح العملية بيتولد مرة واحدة لكل محاولة دفع، ويتبعت هو نفسه لو حصل
@@ -36,7 +40,20 @@ class _PayScreenState extends State<PayScreen> {
   void initState() {
     super.initState();
     _amount.addListener(() => setState(() {}));
+    _account.addListener(() => setState(() {}));
+    _loadRecent();
+    FavoritesStore.instance.load();
   }
+
+  /// آخر الأرقام اللي اتعمل عليها الخدمة دي — لو فشلت مش مشكلة
+  Future<void> _loadRecent() async {
+    try {
+      final r = await Session.instance.api.get('/agent/v1/recent-accounts?service=${Uri.encodeQueryComponent(s.code)}');
+      if (mounted) setState(() => _recent = (r['items'] as List).map((e) => RecentAccount(e as Map<String, dynamic>)).toList());
+    } catch (_) {}
+  }
+
+  bool get _accountValid => s.inputRegex.hasMatch(_account.text.trim());
 
   @override
   void dispose() {
@@ -61,10 +78,13 @@ class _PayScreenState extends State<PayScreen> {
     return all.where((v) => v * 100 >= s.minAmount && v * 100 <= s.maxAmount).take(6).toList();
   }
 
-  int? get _amountPiasters => s.requiresInquiry ? (_inquiry?['amountDue'] as num?)?.toInt() : toPiasters(_amount.text);
+  int? get _amountPiasters => s.hasProducts
+      ? _product?.price
+      : s.requiresInquiry ? (_inquiry?['amountDue'] as num?)?.toInt() : toPiasters(_amount.text);
 
   bool get _amountValid {
     final a = _amountPiasters;
+    if (s.hasProducts) return a != null;
     return a != null && a >= s.minAmount && a <= s.maxAmount;
   }
 
@@ -86,7 +106,10 @@ class _PayScreenState extends State<PayScreen> {
     if (!_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     final amount = _amountPiasters;
-    if (amount == null) return;
+    if (amount == null) {
+      if (s.hasProducts) showErrorText(context, 'اختار الفئة الأول');
+      return;
+    }
     final total = amount + s.fee;
     final me = Session.instance.me;
     if (me != null && total > me.balance) {
@@ -120,6 +143,7 @@ class _PayScreenState extends State<PayScreen> {
         'serviceCode': s.code,
         'billingAccount': _account.text.trim(),
         'amount': amount,
+        if (_product != null) 'productCode': _product!.code,
         'pin': pin,
         if (_inquiry != null) 'inquiryToken': _inquiry!['inquiryToken'],
       };
@@ -139,7 +163,7 @@ class _PayScreenState extends State<PayScreen> {
       } catch (_) {}
       if (!mounted) return;
       Navigator.pop(context); // شاشة الانتظار
-      await Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReceiptScreen(tx: TxView(r))));
+      await Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReceiptScreen(tx: TxView(r), account: _account.text.trim())));
     } on ApiException catch (e) {
       // خطأ نهائي من السيرفر (مش شبكة) = العملية ما اتعملتش → مفتاح جديد للمحاولة الجاية
       if (!e.isNetwork) _idempotencyKey = null;
@@ -179,13 +203,25 @@ class _PayScreenState extends State<PayScreen> {
     final needsInquiry = s.requiresInquiry && _inquiry == null;
     final amount = _amountPiasters;
     return Scaffold(
-      appBar: AppBar(title: Text(_kindLabel)),
+      appBar: AppBar(title: Text(_kindLabel), actions: [
+        ListenableBuilder(
+          listenable: FavoritesStore.instance,
+          builder: (context, _) {
+            final fav = _accountValid ? FavoritesStore.instance.find(s.code, _account.text.trim()) : null;
+            return IconButton(
+              tooltip: fav != null ? 'في المفضلة' : 'حفظ الرقم في المفضلة',
+              onPressed: _accountValid ? () => toggleFavorite(context, s, _account.text.trim()) : null,
+              icon: Icon(fav != null ? Icons.star_rounded : Icons.star_outline_rounded, color: fav != null ? const Color(0xFFE0A100) : null),
+            );
+          },
+        ),
+      ]),
       body: Form(
         key: _form,
         child: ListView(padding: const EdgeInsets.only(top: 4, bottom: 24), children: [
           Panel(
             child: Row(children: [
-              ServiceAvatar(code: s.code, kind: s.kind, size: 52),
+              ServiceAvatar(code: s.code, kind: s.kind, size: 52, logo: s.logo),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -227,6 +263,12 @@ class _PayScreenState extends State<PayScreen> {
               validator: (v) => s.inputRegex.hasMatch(v?.trim() ?? '') ? null : '${s.inputLabel} غير صحيح',
             ),
           ),
+          if (_inquiry == null && !_busy) _QuickAccounts(
+            service: s,
+            recent: _recent,
+            selected: _account.text.trim(),
+            onPick: (a) => _account.text = a,
+          ),
           const SizedBox(height: 16),
           if (s.requiresInquiry && _inquiry != null)
             _InquiryCard(inquiry: _inquiry!, onReset: () => setState(() => _inquiry = null)),
@@ -235,7 +277,25 @@ class _PayScreenState extends State<PayScreen> {
               padding: EdgeInsets.symmetric(horizontal: 20),
               child: Text('اكتب الرقم واضغط "استعلام" عشان نجيب قيمة الفاتورة واسم العميل.', style: TextStyle(color: AppColors.text2, fontSize: 13)),
             ),
-          if (!s.requiresInquiry) ...[
+          if (s.hasProducts) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Text('اختار الفئة', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+            ),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: AppSpace.page,
+              itemCount: s.products.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 1.05),
+              itemBuilder: (_, i) => _ProductTile(
+                product: s.products[i],
+                selected: _product?.code == s.products[i].code,
+                onTap: _busy ? null : () => setState(() => _product = s.products[i]),
+              ),
+            ),
+          ],
+          if (!s.requiresInquiry && !s.hasProducts) ...[
             Padding(
               padding: AppSpace.page,
               child: TextFormField(
@@ -318,6 +378,49 @@ class _PayScreenState extends State<PayScreen> {
   }
 }
 
+/// مربع فئة: السعر كبير والاسم تحته — المختار بلون البراند
+class _ProductTile extends StatelessWidget {
+  const _ProductTile({required this.product, required this.selected, required this.onTap});
+  final ProductItem product;
+  final bool selected;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final egp = product.price / 100;
+    final big = egp == egp.roundToDouble() ? egp.toStringAsFixed(0) : egp.toStringAsFixed(2);
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: '${product.name}، ${money(product.price)}',
+      excludeSemantics: true,
+      child: Material(
+        color: selected ? brand : AppColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: selected ? brand : AppColors.border, width: selected ? 1.6 : 1),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Row(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+                Text(big, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: selected ? Colors.white : AppColors.text)),
+                const SizedBox(width: 3),
+                Text('ج', style: TextStyle(fontSize: 13, color: selected ? Colors.white70 : AppColors.text2)),
+              ]),
+              const SizedBox(height: 2),
+              Text(product.name, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, height: 1.25, color: selected ? Colors.white.withValues(alpha: .85) : AppColors.text2)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _InquiryCard extends StatelessWidget {
   const _InquiryCard({required this.inquiry, required this.onReset});
   final Map<String, dynamic> inquiry;
@@ -391,8 +494,10 @@ class _ConfirmSheet extends StatelessWidget {
 
 // ======================================================================= receipt
 class ReceiptScreen extends StatelessWidget {
-  const ReceiptScreen({super.key, required this.tx, this.fromHistory = false});
+  const ReceiptScreen({super.key, required this.tx, this.fromHistory = false, this.account});
   final TxView tx;
+  /// الرقم كامل (بعد الدفع مباشرة بس) — عشان "حفظ في المفضلة"
+  final String? account;
   final bool fromHistory;
 
   String _shareText() {
@@ -481,6 +586,7 @@ class ReceiptScreen extends StatelessWidget {
             ]),
             const DashedDivider(),
             KV('رقم العميل', tx.account, ltr: true),
+            if (tx.productName != null) KV('الفئة', tx.productName!),
             KV('المبلغ', money(tx.amount)),
             if (tx.fee > 0) KV('الرسوم', money(tx.fee)),
             KV('الإجمالي', money(tx.total), bold: true),
@@ -515,6 +621,21 @@ class ReceiptScreen extends StatelessWidget {
             ),
           ]),
         ),
+        if (service != null && account != null && tx.status != 'FAILED')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: ListenableBuilder(
+              listenable: FavoritesStore.instance,
+              builder: (context, _) {
+                final fav = FavoritesStore.instance.find(service.code, account!);
+                return OutlinedButton.icon(
+                  onPressed: fav != null ? null : () => toggleFavorite(context, service, account!),
+                  icon: Icon(fav != null ? Icons.star_rounded : Icons.star_outline_rounded, size: 20, color: const Color(0xFFE0A100)),
+                  label: Text(fav != null ? 'محفوظ في المفضلة${fav.label != null ? ' باسم ${fav.label}' : ''}' : 'حفظ الرقم في المفضلة'),
+                );
+              },
+            ),
+          ),
         const SizedBox(height: 10),
         if (service != null)
           Padding(
@@ -536,4 +657,80 @@ class ReceiptScreen extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// اختصارات الأرقام: المفضلة الأول (⭐) وبعدها آخر الأرقام — لمسة واحدة وتتكتب
+class _QuickAccounts extends StatelessWidget {
+  const _QuickAccounts({required this.service, required this.recent, required this.selected, required this.onPick});
+  final ServiceItem service;
+  final List<RecentAccount> recent;
+  final String selected;
+  final void Function(String) onPick;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: FavoritesStore.instance,
+        builder: (context, _) {
+          final favs = FavoritesStore.instance.items.where((f) => f.serviceCode == service.code).toList();
+          final favAccounts = favs.map((f) => f.account).toSet();
+          final chips = <({String account, String? label, bool star, String? sub})>[
+            for (final f in favs) (account: f.account, label: f.label, star: true, sub: null),
+            for (final r in recent)
+              if (!favAccounts.contains(r.account))
+                (account: r.account, label: null, star: false, sub: r.count > 1 ? '${r.count} مرات' : null),
+          ];
+          if (chips.isEmpty) return const SizedBox(height: 4);
+          return Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Text(favs.isNotEmpty ? 'المفضلة وآخر الأرقام' : 'آخر الأرقام', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.text2)),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 56,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: AppSpace.page,
+                  itemCount: chips.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final c = chips[i];
+                    final on = c.account == selected;
+                    return Semantics(
+                      button: true,
+                      selected: on,
+                      label: '${c.star ? 'مفضلة: ' : ''}${c.label ?? ''} ${c.account}',
+                      excludeSemantics: true,
+                      child: Material(
+                        color: on ? brand.withValues(alpha: .08) : AppColors.surface,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: on ? brand : AppColors.border, width: on ? 1.5 : 1)),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => onPick(c.account),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(c.star ? Icons.star_rounded : Icons.history_rounded, size: 18, color: c.star ? const Color(0xFFE0A100) : AppColors.text2),
+                              const SizedBox(width: 8),
+                              Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                if (c.label != null) Text(c.label!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, height: 1.2)),
+                                Text(c.account, textDirection: TextDirection.ltr,
+                                    style: TextStyle(fontSize: c.label != null ? 11.5 : 14, fontWeight: c.label != null ? FontWeight.w500 : FontWeight.w700,
+                                        color: c.label != null ? AppColors.text2 : AppColors.text, letterSpacing: .5, height: 1.2)),
+                                if (c.sub != null) Text(c.sub!, style: const TextStyle(fontSize: 10.5, color: AppColors.text2, height: 1.2)),
+                              ]),
+                            ]),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ]),
+          );
+        },
+      );
 }

@@ -14,6 +14,11 @@ class AppConfig {
 
   static const appVersion = '0.1.0';
 
+  /// نسخة عرض التصميم ببيانات وهمية جوه التطبيق (من غير سيرفر):
+  ///   flutter run -d chrome --dart-define=DEMO=true
+  /// ممنوعة في نسخة الإنتاج حتى لو اتبعتت بالغلط.
+  static const demo = bool.fromEnvironment('DEMO') && !bool.fromEnvironment('dart.vm.product');
+
   /// الخروج التلقائي لو التطبيق فضل في الخلفية المدة دي
   static const backgroundLockAfter = Duration(minutes: 5);
 

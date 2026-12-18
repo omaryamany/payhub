@@ -487,6 +487,31 @@ export interface ProviderEventsTable {
 }
 
 export type SmsStatus = 'SENDING' | 'SUBMITTED' | 'FAILED' | 'DELIVERED' | 'UNDELIVERED' | 'EXPIRED' | 'REJECTED' | 'UNKNOWN';
+export interface CatalogLogosTable {
+  id: Generated<number>;
+  owner_type: 'CATEGORY' | 'SERVICE';
+  owner_id: number;
+  mime: string;
+  size_bytes: number;
+  sha256: Buffer;
+  content: Buffer;
+  is_active: Bool;
+  created_by: number;
+  created_at: Generated<Date>;
+}
+
+export interface AgentFavoritesTable {
+  id: Generated<number>;
+  agent_id: number;
+  service_id: number;
+  account_enc: Buffer;
+  account_hash: Buffer;
+  label: string | null;
+  is_active: Bool;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface SmsSettingsTable {
   id: number;
   driver: 'console' | 'smsala';
@@ -546,6 +571,8 @@ export interface DB {
   provider_events: ProviderEventsTable;
   sms_messages: SmsMessagesTable;
   sms_settings: SmsSettingsTable;
+  catalog_logos: CatalogLogosTable;
+  agent_favorites: AgentFavoritesTable;
 }
 
 export type Agent = Selectable<AgentsTable>;

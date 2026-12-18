@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { get, patch, post, put } from '../api/client';
+import { get, logoUrl, patch, post, put } from '../api/client';
+import { readBase64 } from './AgentControls';
 import { useAuth } from '../auth/AuthContext';
 import { Icon } from '../components/Icon';
 import { Badge, Empty, ErrorBox, Field, Modal, PageHeader, count, money, toPiasters, useAction, useLoad } from '../components/ui';
@@ -15,10 +16,57 @@ interface Service {
   pricing: 'RANGE' | 'PRODUCTS'; requires_inquiry: boolean; input_label_ar: string; input_regex: string; min_amount: number; max_amount: number;
   customer_fee: number; status: string; sort_order: number; category_id: number; category: string;
   providers: Route[]; tiers: { tier_id: number; tier: string; agent_bp: number; agent_fixed: number }[]; products: Product[];
+  logo: string | null;
 }
 interface Category {
   id: number; parent_id: number | null; code: string; name_ar: string; name_en: string; description_ar: string | null; icon: string | null;
-  sort_order: number; is_active: boolean; services: number; activeServices: number;
+  sort_order: number; is_active: boolean; services: number; activeServices: number; logo: string | null;
+}
+
+/** الأيقونات المتاحة في تطبيق التاجر (لازم تطابق CategoryLook في Flutter) */
+const ICONS: [string, string][] = [
+  ['phone', 'شحن موبايل'], ['card', 'كروت'], ['signal', 'باقات'], ['coins', 'فكة'], ['receipt', 'فواتير'], ['wifi', 'إنترنت وأرضي'],
+  ['bolt', 'كهرباء ومرافق'], ['wallet', 'محافظ'], ['games', 'ألعاب'], ['school', 'تعليم'], ['shield', 'تأمين'], ['heart', 'تبرعات'],
+  ['tv', 'ترفيه'], ['bank', 'معاملات مالية'], ['bus', 'نقل وسياحة'],
+];
+const MAX_LOGO = 256 * 1024;
+
+/** لوجو قسم/خدمة: بيترفع ويتشال على طول (من غير ما يستنى زرار الحفظ) */
+function LogoField({ owner, id, logo, onChanged }: { owner: 'categories' | 'services'; id: number; logo: string | null; onChanged: () => void }) {
+  const [current, setCurrent] = useState(logo);
+  const { busy, error, run, setError } = useAction();
+  return (
+    <div className="logo-field">
+      <div className="logo-preview">{current ? <img src={logoUrl(current)} alt="اللوجو الحالي" /> : <Icon name="tag" size={22} />}</div>
+      <div>
+        <div className="row-actions">
+          <label className={`btn sm${busy ? ' disabled' : ''}`}>
+            <Icon name="upload" size={15} />{current ? 'تغيير اللوجو' : 'رفع لوجو'}
+            <input type="file" hidden accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f) return;
+              if (f.size > MAX_LOGO) return setError(new Error('أقصى حجم للوجو 256 كيلوبايت'));
+              void run(async () => {
+                const r = await post<{ logo: string }>(`/admin/catalog/${owner}/${id}/logo`, { contentBase64: await readBase64(f) });
+                setCurrent(r.logo);
+                onChanged();
+              });
+            }} />
+          </label>
+          {current && (
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void run(async () => {
+              await post(`/admin/catalog/${owner}/${id}/logo/remove`, {});
+              setCurrent(null);
+              onChanged();
+            })}>شيل اللوجو</button>
+          )}
+        </div>
+        <p className="muted small">PNG أو JPG أو WEBP مربع، لحد 256 كيلو. بيظهر في تطبيق التاجر بدل الأيقونة.</p>
+        <ErrorBox error={error} />
+      </div>
+    </div>
+  );
 }
 interface Provider { id: number; name: string; code: string; status: string }
 interface Tier { id: number; name_ar: string }
@@ -152,10 +200,10 @@ export function ServicesPage() {
         </div>
       </div>
 
-      {modal?.kind === 'service' && cats.data && <ServiceModal s={modal.s} categoryId={modal.categoryId} tree={tree} onClose={close} onDone={done} />}
+      {modal?.kind === 'service' && cats.data && <ServiceModal s={modal.s} categoryId={modal.categoryId} tree={tree} onClose={close} onDone={done} onLogo={reload} />}
       {modal?.kind === 'route' && <RouteModal s={modal.s} r={modal.r} onClose={close} onDone={done} />}
       {modal?.kind === 'tier' && <TierModal s={modal.s} tierId={modal.tierId} onClose={close} onDone={done} />}
-      {modal?.kind === 'category' && <CategoryModal c={modal.c} parentId={modal.parentId} tree={tree} onClose={close} onDone={done} />}
+      {modal?.kind === 'category' && <CategoryModal c={modal.c} parentId={modal.parentId} tree={tree} onClose={close} onDone={done} onLogo={reload} />}
       {modal?.kind === 'product' && <ProductModal s={modal.s} p={modal.p} onClose={close} onDone={done} />}
     </>
   );
@@ -181,7 +229,9 @@ function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRout
     <article className={`card svc${s.status === 'ACTIVE' ? '' : ' off'}`}>
       <header className="svc-head">
         <div className="svc-title">
-          <span className={`svc-icon kind-${s.kind.toLowerCase()}`}><Icon name={s.kind === 'VOUCHER' ? 'card' : s.kind === 'BILL' ? 'book' : 'bolt'} size={18} /></span>
+          {s.logo
+            ? <span className="svc-icon logo"><img src={logoUrl(s.logo)} alt="" /></span>
+            : <span className={`svc-icon kind-${s.kind.toLowerCase()}`}><Icon name={s.kind === 'VOUCHER' ? 'card' : s.kind === 'BILL' ? 'book' : 'bolt'} size={18} /></span>}
           <div>
             <h3>{s.name_ar} <Badge status={s.status} /></h3>
             <div className="cell-sub">
@@ -268,7 +318,7 @@ function CategorySelect({ tree, value, onChange, exclude }: { tree: Tree; value:
   );
 }
 
-function ServiceModal({ s, categoryId, tree, onClose, onDone }: { s?: Service; categoryId?: number; tree: Tree; onClose: () => void; onDone: () => void }) {
+function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Service; categoryId?: number; tree: Tree; onClose: () => void; onDone: () => void; onLogo: () => void }) {
   const [f, setF] = useState({
     code: s?.code ?? '', categoryId: String(s?.category_id ?? categoryId ?? tree.ordered[0]?.c.id ?? ''), nameAr: s?.name_ar ?? '', nameEn: s?.name_en ?? '',
     descriptionAr: s?.description_ar ?? '', kind: s?.kind ?? 'TOPUP', pricing: s?.pricing ?? 'RANGE', requiresInquiry: s?.requires_inquiry ?? false,
@@ -345,6 +395,7 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone }: { s?: Service; c
             {sampleOk !== null && <p className={sampleOk ? 'pos small' : 'neg small'}>{sampleOk ? 'الرقم مقبول' : 'الرقم مش مطابق للصيغة'}</p>}
           </div>
         </div>
+        {s && <Field label="اللوجو"><LogoField owner="services" id={s.id} logo={s.logo} onChanged={onLogo} /></Field>}
         {!products && <label className="check"><input type="checkbox" checked={f.requiresInquiry} onChange={(e) => setF({ ...f, requiresInquiry: e.target.checked })} /> لازم استعلام قبل الدفع (للفواتير)</label>}
         {!s && <p className="muted small">الخدمة الجديدة بتبدأ موقوفة — اربطها بمزود وحدد عمولات الشرائح{products ? ' وضيف الفئات' : ''} وبعدين شغّلها.</p>}
         <ErrorBox error={error} />
@@ -505,7 +556,7 @@ function TierModal({ s, tierId, onClose, onDone }: { s: Service; tierId?: number
 }
 
 // ---------------------------------------------------------------- categories
-function CategoryModal({ c, parentId, tree, onClose, onDone }: { c?: Category; parentId?: number | null; tree: Tree; onClose: () => void; onDone: () => void }) {
+function CategoryModal({ c, parentId, tree, onClose, onDone, onLogo }: { c?: Category; parentId?: number | null; tree: Tree; onClose: () => void; onDone: () => void; onLogo: () => void }) {
   const [code, setCode] = useState(c?.code ?? '');
   const [parent, setParent] = useState(String(c ? c.parent_id ?? '' : parentId ?? ''));
   const [nameAr, setNameAr] = useState(c?.name_ar ?? '');
@@ -543,9 +594,16 @@ function CategoryModal({ c, parentId, tree, onClose, onDone }: { c?: Category; p
           <Field label="الاسم بالعربي"><input required value={nameAr} onChange={(e) => setNameAr(e.target.value)} /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={nameEn} onChange={(e) => setNameEn(e.target.value)} /></Field>
           <div className="span-2"><Field label="وصف قصير (اختياري)"><input value={desc} maxLength={255} onChange={(e) => setDesc(e.target.value)} /></Field></div>
-          <Field label="الأيقونة" hint="اسم أيقونة في التطبيق، مثلًا phone أو card"><input dir="ltr" value={icon} onChange={(e) => setIcon(e.target.value.toLowerCase())} /></Field>
+          <Field label="الأيقونة" hint="بتظهر في تطبيق التاجر لو مفيش لوجو">
+            <select value={icon} onChange={(e) => setIcon(e.target.value)}>
+              <option value="">— افتراضية —</option>
+              {ICONS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              {icon && !ICONS.some(([k]) => k === icon) && <option value={icon}>{icon}</option>}
+            </select>
+          </Field>
           <Field label="الترتيب"><input dir="ltr" inputMode="numeric" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} /></Field>
         </div>
+        {c && <Field label="اللوجو"><LogoField owner="categories" id={c.id} logo={c.logo} onChanged={onLogo} /></Field>}
         {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للوكلاء (إخفاؤه بيخفي كل اللي جواه)</label>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>حفظ</button>

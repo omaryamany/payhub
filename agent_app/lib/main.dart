@@ -6,6 +6,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:screen_protector/screen_protector.dart';
 
 import 'core/catalog_store.dart';
+import 'core/favorites_store.dart';
 import 'core/session.dart';
 import 'screens/auth_screens.dart';
 import 'screens/home_screen.dart';
@@ -77,6 +78,7 @@ class _PayHubAgentAppState extends State<PayHubAgentApp> with WidgetsBindingObse
             if (stage != SessionStage.home) {
               _nav.currentState?.popUntil((r) => r.isFirst);
               CatalogStore.instance.clear();
+              FavoritesStore.instance.clear();
             }
           });
           return switch (stage) {

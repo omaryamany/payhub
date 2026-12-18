@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../config.dart';
+import 'demo_backend.dart';
 import 'device_identity.dart';
 import 'http_adapter.dart';
 import 'secure_store.dart';
@@ -50,11 +51,13 @@ class ApiClient {
 
   void setTokens(String access, String refresh) {
     _accessToken = access;
+    if (AppConfig.demo) return;
     SecureStore.instance.write(SecureStore.kRefreshToken, refresh);
   }
 
   Future<void> clearTokens() async {
     _accessToken = null;
+    if (AppConfig.demo) return;
     await SecureStore.instance.delete(SecureStore.kRefreshToken);
   }
 
@@ -73,6 +76,7 @@ class ApiClient {
       _send('POST', path, body: body, signed: true, extraHeaders: headers);
 
   Future<bool> tryRestoreSession() async {
+    if (AppConfig.demo) return true;
     final rt = await SecureStore.instance.read(SecureStore.kRefreshToken);
     if (rt == null) return false;
     return _refresh();
@@ -88,6 +92,7 @@ class ApiClient {
     Map<String, String>? extraHeaders,
     bool retried = false,
   }) async {
+    if (AppConfig.demo) return DemoBackend.instance.handle(method, path, body);
     final device = await DeviceIdentity.load();
     final raw = body == null ? null : jsonEncode(body);
     final headers = <String, String>{

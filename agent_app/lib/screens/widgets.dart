@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/api_client.dart';
+import '../config.dart';
 import '../theme.dart';
 
 const brand = AppColors.brand;
@@ -53,20 +54,47 @@ class StatusChip extends StatelessWidget {
 
 // ------------------------------------------------------------------ services
 class ServiceAvatar extends StatelessWidget {
-  const ServiceAvatar({super.key, required this.code, required this.kind, this.size = 48});
+  const ServiceAvatar({super.key, required this.code, required this.kind, this.size = 48, this.logo});
   final String code;
   final String kind;
   final double size;
+  final String? logo;
   @override
   Widget build(BuildContext context) {
     final look = ServiceLook.of(code, kind);
-    return Container(
+    final fallback = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(color: look.color.withValues(alpha: .12), borderRadius: BorderRadius.circular(size * .32)),
       child: Icon(look.icon, color: look.color, size: size * .52),
     );
+    return logo == null ? fallback : LogoImage(sha: logo!, size: size, fallback: fallback);
   }
+}
+
+/// لوجو مرفوع من لوحة الإدارة (بالبصمة) — ولو ما اتحملش يرجع للشكل الافتراضي
+class LogoImage extends StatelessWidget {
+  const LogoImage({super.key, required this.sha, required this.size, required this.fallback});
+  final String sha;
+  final double size;
+  final Widget fallback;
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(size * .28),
+          border: Border.all(color: AppColors.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Image.network(
+          '${AppConfig.apiBase}/catalog-logos/$sha',
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+          frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : const SizedBox(),
+        ),
+      );
 }
 
 class SectionTitle extends StatelessWidget {

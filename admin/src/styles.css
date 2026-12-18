@@ -498,3 +498,9 @@ select.auto { width: auto; min-width: 160px; }
 .seg-choice label.on { border-color: var(--ink); background: var(--muted-bg); }
 .seg-choice label.disabled { opacity: .5; cursor: not-allowed; }
 .seg-choice input { accent-color: var(--ink); margin: 0; }
+.logo-field { display: flex; gap: 14px; align-items: flex-start; }
+.logo-preview { width: 64px; height: 64px; flex: none; border: 1px solid var(--border-strong); border-radius: 16px; display: grid; place-items: center; overflow: hidden; background: var(--muted-bg); color: var(--text-3, #98a2b3); }
+.logo-preview img { width: 100%; height: 100%; object-fit: contain; }
+label.btn input[type=file] { display: none; }
+.svc-icon.logo { background: #fff; border: 1px solid var(--border); overflow: hidden; padding: 0; }
+.svc-icon.logo img { width: 100%; height: 100%; object-fit: contain; }

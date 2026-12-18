@@ -16,7 +16,7 @@ import {
   AdminTopupsController, AdminTransactionsController, AdminUsersController, DashboardController,
 } from './modules/admin-api.controllers';
 import {
-  AdminAdjustmentsController, AdminCatalogController, AdminMySessionsController, AdminProviderSetupController, AdminReportsController,
+  AdminAdjustmentsController, AdminCatalogController, AdminMySessionsController, CatalogLogosController, AdminProviderSetupController, AdminReportsController,
 } from './modules/admin-tools.controllers';
 import { AdjustmentsService } from './modules/adjustments/adjustments.service';
 import {
@@ -25,6 +25,7 @@ import {
 } from './modules/admin-controls.controllers';
 import { AgentControlsService } from './modules/agents/agent-controls.service';
 import { AnnouncementsService } from './modules/agents/announcements.service';
+import { FavoritesService } from './modules/agents/favorites.service';
 import { ProviderHealthService } from './modules/providers/provider-health.service';
 import { AdminsService } from './modules/admins/admins.service';
 import { ReportsService } from './modules/reports/reports.service';
@@ -80,7 +81,7 @@ import { TopupsService } from './modules/topups/topups.service';
     AdminAuthController, AgentAuthController,
     DashboardController, AdminAgentsController, AdminTopupsController, AdminProvidersController, AdminServicesController,
     AdminTransactionsController, AdminLedgerController, AdminAuditController, AdminUsersController,
-    AdminAdjustmentsController, AdminReportsController, AdminCatalogController, AdminProviderSetupController, AdminMySessionsController,
+    AdminAdjustmentsController, AdminReportsController, AdminCatalogController, CatalogLogosController, AdminProviderSetupController, AdminMySessionsController,
     AdminRiskController, AdminDisputesController, AdminReconciliationController,
     // بعد الكنترولرز القديمة: مسارات ثابتة زي provider-admin/adapters لازم تتسجل قبل :id
     AdminAgentControlsController, AdminCreditController, AdminTiersController, AdminAnnouncementsController, AdminProviderHealthController,
@@ -91,7 +92,7 @@ import { TopupsService } from './modules/topups/topups.service';
     AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, TopupsService, ProvidersService,
     CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
     RiskService, DisputesService, ReconciliationService,
-    AgentControlsService, AnnouncementsService, ProviderHealthService,
+    AgentControlsService, AnnouncementsService, FavoritesService, ProviderHealthService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],

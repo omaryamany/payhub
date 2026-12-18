@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../common/audit/audit.service';
 import { Database, isDuplicateKey, type Executor } from '../../common/db/database';
-import { Errors } from '../../common/errors/errors';
+import { AppError, Errors } from '../../common/errors/errors';
+import { sniffDocumentType } from '../agents/agent-controls.service';
 import type { RequestMeta } from '../../common/http/request-meta';
 
 export type Pricing = 'RANGE' | 'PRODUCTS';
@@ -51,6 +53,10 @@ function assertPricingRules(kind: string, pricing: Pricing, requiresInquiry: boo
   }
 }
 
+/** اللوجو: صورة PNG / JPG / WEBP بس (SVG ممنوع — ممكن يبقى فيه سكريبت)، لحد 256 كيلو */
+export const MAX_LOGO_BYTES = 256 * 1024;
+export type LogoOwner = 'CATEGORY' | 'SERVICE';
+
 interface CatRow { id: number; parent_id: number | null; code: string; name_ar: string; icon: string | null; description_ar: string | null; sort_order: number; is_active: boolean }
 
 @Injectable()
@@ -67,7 +73,7 @@ export class CatalogService {
    */
   async forAgent(agentId: number) {
     const db = this.database.db;
-    const [cats, rows, products] = await Promise.all([
+    const [cats, rows, products, logos] = await Promise.all([
       db.selectFrom('service_categories')
         .select(['id', 'parent_id', 'code', 'name_ar', 'icon', 'description_ar', 'sort_order', 'is_active'])
         .orderBy('sort_order').orderBy('id').execute(),
@@ -91,6 +97,7 @@ export class CatalogService {
         .execute(),
       db.selectFrom('service_products').select(['service_id', 'code', 'name_ar', 'description_ar', 'price'])
         .where('status', '=', 'ACTIVE').orderBy('sort_order').orderBy('price').execute(),
+      this.logoMap(),
     ]);
 
     const byId = new Map(cats.map((c) => [c.id, { ...c, is_active: Boolean(c.is_active) } as CatRow]));
@@ -113,7 +120,7 @@ export class CatalogService {
       if (prods && prods.length === 0) continue;
       if (!servicesBy.has(r.category_id)) servicesBy.set(r.category_id, []);
       servicesBy.get(r.category_id)!.push({
-        code: r.code, name: r.name_ar, description: r.description_ar, kind: r.kind, pricing: r.pricing,
+        code: r.code, name: r.name_ar, description: r.description_ar, kind: r.kind, pricing: r.pricing, logo: logos.get(`SERVICE:${r.id}`) ?? null,
         requiresInquiry: Boolean(r.requires_inquiry), inputLabel: r.input_label_ar, inputRegex: r.input_regex,
         minAmount: Number(r.min_amount), maxAmount: Number(r.max_amount), fee: Number(r.customer_fee),
         commission: r.custom_bp != null
@@ -123,7 +130,7 @@ export class CatalogService {
       });
     }
 
-    type Node = { code: string; name: string; icon: string | null; description: string | null; parent: string | null; services: unknown[]; children: Node[] };
+    type Node = { code: string; name: string; icon: string | null; logo: string | null; description: string | null; parent: string | null; services: unknown[]; children: Node[] };
     const childrenOf = (parentId: number | null) => cats.filter((c) => c.parent_id === parentId);
     const build = (c: (typeof cats)[number], depth: number): Node | null => {
       if (!c.is_active || depth > MAX_CATEGORY_DEPTH) return null;
@@ -131,12 +138,12 @@ export class CatalogService {
       const services = servicesBy.get(c.id) ?? [];
       if (!services.length && !children.length) return null;
       const parent = c.parent_id ? byId.get(c.parent_id)?.code ?? null : null;
-      return { code: c.code, name: c.name_ar, icon: c.icon, description: c.description_ar, parent, services, children };
+      return { code: c.code, name: c.name_ar, icon: c.icon, logo: logos.get(`CATEGORY:${c.id}`) ?? null, description: c.description_ar, parent, services, children };
     };
     const tree = childrenOf(null).map((c) => build(c, 1)).filter((x): x is Node => !!x);
     const items: Omit<Node, 'children'>[] = [];
     const flatten = (n: Node) => {
-      if (n.services.length) items.push({ code: n.code, name: n.name, icon: n.icon, description: n.description, parent: n.parent, services: n.services });
+      if (n.services.length) items.push({ code: n.code, name: n.name, icon: n.icon, logo: n.logo, description: n.description, parent: n.parent, services: n.services });
       n.children.forEach(flatten);
     };
     tree.forEach(flatten);
@@ -159,6 +166,7 @@ export class CatalogService {
       db.selectFrom('service_products').selectAll().orderBy('sort_order').orderBy('price').execute(),
       db.selectFrom('provider_products').selectAll().execute(),
     ]);
+    const logos = await this.logoMap();
     // عدد مرات بيع كل فئة آخر 30 يوم — بيساعد في ترتيب الفئات
     const sold = await db.selectFrom('transactions').select(['product_id']).select((eb) => eb.fn.countAll<number>().as('n'))
       .where('product_id', 'is not', null).where('status', '=', 'SUCCESS').where('created_at', '>=', new Date(Date.now() - 30 * 86_400_000))
@@ -168,6 +176,7 @@ export class CatalogService {
       ...s,
       min_amount: Number(s.min_amount), max_amount: Number(s.max_amount), customer_fee: Number(s.customer_fee),
       requires_inquiry: Boolean(s.requires_inquiry),
+      logo: logos.get(`SERVICE:${s.id}`) ?? null,
       providers: mappings.filter((m) => m.service_id === s.id).map((m) => ({ ...m, commission_fixed: Number(m.commission_fixed) })),
       tiers: tiers.filter((t) => t.service_id === s.id).map((t) => ({ ...t, agent_fixed: Number(t.agent_fixed) })),
       products: products.filter((p) => p.service_id === s.id).map((p) => ({
@@ -288,19 +297,66 @@ export class CatalogService {
     });
   }
 
+  // ================================================================ اللوجوهات
+  /** "CATEGORY:12" → بصمة اللوجو الحالي (hex) — الرابط: /api/catalog-logos/<hex> */
+  private async logoMap(): Promise<Map<string, string>> {
+    const rows = await this.database.db.selectFrom('catalog_logos').select(['owner_type', 'owner_id', 'sha256'])
+      .where('is_active', '=', true).execute();
+    return new Map(rows.map((r) => [`${r.owner_type}:${r.owner_id}`, Buffer.from(r.sha256).toString('hex')]));
+  }
+
+  async setLogo(adminId: number, owner: LogoOwner, ownerId: number, contentBase64: string, meta: RequestMeta) {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(contentBase64) || contentBase64.length % 4 !== 0) throw Errors.badRequest('INVALID_FILE', 'الصورة مش مقروءة');
+    const bytes = Buffer.from(contentBase64, 'base64');
+    if (bytes.length === 0) throw Errors.badRequest('INVALID_FILE', 'الصورة فاضية');
+    if (bytes.length > MAX_LOGO_BYTES) throw new AppError(413, 'FILE_TOO_LARGE', 'أقصى حجم للوجو 256 كيلوبايت');
+    const mime = sniffDocumentType(bytes);
+    if (!mime || mime === 'application/pdf') throw Errors.badRequest('UNSUPPORTED_FILE', 'اللوجو لازم يكون صورة PNG أو JPG أو WEBP');
+    const sha = createHash('sha256').update(bytes).digest();
+    await this.database.tx(async (trx) => {
+      const table = owner === 'CATEGORY' ? 'service_categories' : 'services';
+      const exists = await trx.selectFrom(table).select('id').where('id', '=', ownerId).forUpdate().executeTakeFirst();
+      if (!exists) throw Errors.notFound(owner === 'CATEGORY' ? 'CATEGORY' : 'SERVICE');
+      await trx.updateTable('catalog_logos').set({ is_active: false })
+        .where('owner_type', '=', owner).where('owner_id', '=', ownerId).where('is_active', '=', true).execute();
+      await trx.insertInto('catalog_logos').values({
+        owner_type: owner, owner_id: ownerId, mime, size_bytes: bytes.length, sha256: sha, content: bytes, is_active: true, created_by: adminId,
+      }).execute();
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'catalog.logo_set', targetType: owner.toLowerCase(), targetId: ownerId, meta, data: { mime, size: bytes.length } }, trx);
+    });
+    return { logo: sha.toString('hex') };
+  }
+
+  async removeLogo(adminId: number, owner: LogoOwner, ownerId: number, meta: RequestMeta) {
+    await this.database.tx(async (trx) => {
+      const r = await trx.updateTable('catalog_logos').set({ is_active: false })
+        .where('owner_type', '=', owner).where('owner_id', '=', ownerId).where('is_active', '=', true).executeTakeFirst();
+      if (Number(r.numUpdatedRows) === 0) throw Errors.notFound('LOGO');
+      await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'catalog.logo_removed', targetType: owner.toLowerCase(), targetId: ownerId, meta }, trx);
+    });
+  }
+
+  /** الصورة بالبصمة — اللوجوهات عامة (مش بيانات سرية)، والرابط ثابت لأن البصمة بتتغير مع الصورة */
+  async readLogo(hex: string) {
+    if (!/^[0-9a-f]{64}$/.test(hex)) return null;
+    return this.database.db.selectFrom('catalog_logos').select(['mime', 'content'])
+      .where('sha256', '=', Buffer.from(hex, 'hex')).orderBy('id', 'desc').limit(1).executeTakeFirst();
+  }
+
   // ================================================================ admin: categories (شجرة)
   async listCategories() {
     const db = this.database.db;
-    const [rows, direct] = await Promise.all([
+    const [rows, direct, logos] = await Promise.all([
       db.selectFrom('service_categories')
         .select(['id', 'parent_id', 'code', 'name_ar', 'name_en', 'description_ar', 'icon', 'sort_order', 'is_active'])
         .orderBy('sort_order').orderBy('id').execute(),
       db.selectFrom('services').select(['category_id', 'status']).select((eb) => eb.fn.countAll<number>().as('n')).groupBy(['category_id', 'status']).execute(),
+      this.logoMap(),
     ]);
     const count = (id: number, active?: boolean) => direct.filter((d) => d.category_id === id && (active == null || (d.status === 'ACTIVE') === active))
       .reduce((s, d) => s + Number(d.n), 0);
     return rows.map((r) => ({
-      ...r, is_active: Boolean(r.is_active), services: count(r.id), activeServices: count(r.id, true),
+      ...r, is_active: Boolean(r.is_active), services: count(r.id), activeServices: count(r.id, true), logo: logos.get(`CATEGORY:${r.id}`) ?? null,
     }));
   }
 

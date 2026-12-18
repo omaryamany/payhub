@@ -49,6 +49,8 @@ const CreateCategory = z.object({
   nameAr: z.string().trim().min(2).max(100), nameEn: z.string().trim().min(2).max(100),
   descriptionAr: description.optional(), icon: icon.optional(), sortOrder: sortOrder.default(100),
 }).strict();
+const LogoOwnerParam = z.enum(['categories', 'services']);
+const LogoBody = z.object({ contentBase64: z.string().min(8).max(400_000) }).strict();
 const UpdateCategory = nonEmpty({
   parentId: z.number().int().positive().nullable().optional(),
   nameAr: z.string().trim().min(2).max(100).optional(), nameEn: z.string().trim().min(2).max(100).optional(),
@@ -220,6 +222,19 @@ export class AdminCatalogController {
     return { ok: true };
   }
 
+  // ---- اللوجوهات (صورة base64 — الحجم متحدد في main.ts)
+  @Post(':owner/:id/logo') @Perm('services.manage')
+  setLogo(@Param('owner', new ZodPipe(LogoOwnerParam)) owner: z.infer<typeof LogoOwnerParam>, @Param('id', ParseIntPipe) id: number,
+    @Body(new ZodPipe(LogoBody)) b: z.infer<typeof LogoBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    return this.catalog.setLogo(a.id, owner === 'categories' ? 'CATEGORY' : 'SERVICE', id, b.contentBase64, m);
+  }
+
+  @Post(':owner/:id/logo/remove') @HttpCode(204) @Perm('services.manage')
+  async removeLogo(@Param('owner', new ZodPipe(LogoOwnerParam)) owner: z.infer<typeof LogoOwnerParam>, @Param('id', ParseIntPipe) id: number,
+    @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    await this.catalog.removeLogo(a.id, owner === 'categories' ? 'CATEGORY' : 'SERVICE', id, m);
+  }
+
   @Put('products/:id/provider-code') @Perm('services.manage')
   async productCode(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(ProviderProductCode)) b: z.infer<typeof ProviderProductCode>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
     await this.catalog.setProviderProductCode(a.id, id, b.providerId, b.code || null, m);
@@ -297,5 +312,24 @@ export class AdminMySessionsController {
       .where('subject_type', '=', 'ADMIN').where('subject_id', '=', a.id)
       .where('family_id', '!=', current).where('revoked_at', 'is', null).execute();
     await this.audit.log({ actorType: 'ADMIN', actorId: a.id, action: 'admin.sessions_revoked_others', meta: m });
+  }
+}
+
+
+/** لوجوهات الكتالوج — عامة (من غير تسجيل دخول) وبتتخزن في الكاش سنة لأن الرابط بالبصمة */
+@Controller('catalog-logos')
+export class CatalogLogosController {
+  constructor(private readonly catalog: CatalogService) {}
+
+  @Get(':sha')
+  async logo(@Param('sha') sha: string, @Res() res: Response) {
+    const l = await this.catalog.readLogo(sha);
+    if (!l) throw Errors.notFound('LOGO');
+    res.setHeader('Content-Type', l.mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.send(Buffer.from(l.content));
   }
 }

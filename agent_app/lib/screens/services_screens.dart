@@ -18,7 +18,7 @@ class ServiceTile extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            ServiceAvatar(code: service.code, kind: service.kind, size: 50),
+            ServiceAvatar(code: service.code, kind: service.kind, size: 50, logo: service.logo),
             const SizedBox(height: 6),
             Text(service.name, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, height: 1.35)),
@@ -126,7 +126,7 @@ class _ServiceSearchScreenState extends State<ServiceSearchScreen> {
                 final s = results[i];
                 return ListTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                  leading: ServiceAvatar(code: s.code, kind: s.kind, size: 44),
+                  leading: ServiceAvatar(code: s.code, kind: s.kind, size: 44, logo: s.logo),
                   title: Text(s.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(_subtitle(s), style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
                   trailing: const Icon(Icons.chevron_left_rounded, color: AppColors.text2),

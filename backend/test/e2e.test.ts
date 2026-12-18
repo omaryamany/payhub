@@ -11,7 +11,7 @@ import { createApp } from '../src/main';
 import { hashSecret } from '../src/common/auth/passwords';
 import { Database } from '../src/common/db/database';
 import { SmsService } from '../src/modules/sms/sms.service';
-import { mapDlrStatus, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
+import { dlrReason, mapDlrStatus, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
 import { PaymentsService } from '../src/modules/payments/payments.service';
 import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
 import { toCsv } from '../src/modules/reports/reports.service';
@@ -1108,6 +1108,13 @@ describe('PayHub end-to-end', () => {
     expect(smsParts('ع'.repeat(71))).toBe(2);
     expect(mapDlrStatus('Delivered')).toBe('DELIVERED');
     expect(mapDlrStatus(5)).toBe('UNDELIVERED');
+    // سبب عدم الوصول: نص آمن، الرقم متخبي، و"Delivered" مش سبب
+    expect(dlrReason({ DlrStatus: 'Rejected', ErrorDescription: 'Sender ID not\nregistered for 201012345678', ErrorCode: 'E21' }))
+      .toBe('Sender ID not registered for 201****78 (كود E21)');
+    expect(dlrReason({ DlrStatus: 'Delivered', Remarks: 'Delivered' })).toBeNull();
+    expect(dlrReason({ errorCode: 34 })).toBe('(كود 34)');
+    expect(dlrReason({ Remarks: 'x'.repeat(500) })!.length).toBe(200);
+    expect(dlrReason(null)).toBeNull();
   });
 
   test('SMS log, signed delivery reports and the admin SMS page', async () => {
@@ -1140,11 +1147,26 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { dlrStatus: 'Enroute' } })).body).toEqual({ ok: true, updated: false });
     expect((await db.db.selectFrom('sms_messages').select('status').where('id', '=', row.id).executeTakeFirstOrThrow()).status).toBe('DELIVERED');
 
+    // رسالة ما وصلتش: السبب من التقرير بيتحفظ ويظهر في صفحة الرسائل
+    ok = true;
+    await viaSmsala('01098765432', 'x', 'TEST');
+    const r2 = await db.db.selectFrom('sms_messages').select('id').orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
+    expect((await api('POST', `/sms-callbacks/smsala/${r2.id}/${sms.callbackSig(r2.id)}`, { body: { messageId: 9001, dlrStatus: 'Rejected', errorDescription: 'Unregistered sender' } })).body)
+      .toEqual({ ok: true, updated: true });
+    expect(await db.db.selectFrom('sms_messages').select(['status', 'error']).where('id', '=', r2.id).executeTakeFirstOrThrow())
+      .toEqual({ status: 'REJECTED', error: 'سبب SMSala: Unregistered sender' });
+    // من غير سبب: شرح عام للحالة
+    await viaSmsala('01098765432', 'x', 'TEST');
+    const r3 = await db.db.selectFrom('sms_messages').select('id').orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
+    await api('POST', `/sms-callbacks/smsala/${r3.id}/${sms.callbackSig(r3.id)}`, { body: { dlrStatus: 'Expired' } });
+    expect((await db.db.selectFrom('sms_messages').select('error').where('id', '=', r3.id).executeTakeFirstOrThrow()).error).toContain('انتهت مهلتها');
+
     const page = await api('GET', '/admin/sms', { token: maker.token });
     expect(page.status).toBe(200);
     expect(page.body.config).toMatchObject({ driver: 'console', tokenConfigured: expect.any(Boolean) });
     expect(page.body.config).not.toHaveProperty('apiToken');
-    expect(page.body.items[0]).toMatchObject({ purpose: 'OTP', status: 'FAILED' });
+    expect(page.body.items[0]).toMatchObject({ purpose: 'TEST', status: 'EXPIRED' });
+    expect(page.body.items[1]).toMatchObject({ status: 'REJECTED', error: 'سبب SMSala: Unregistered sender' });
     expect(page.body.last24h.total).toBeGreaterThanOrEqual(2);
     expect((await api('GET', '/admin/sms', { token: checker.token })).status).toBe(403);
     expect((await api('POST', '/admin/sms/test', { token: checker.token, body: { phone: '01012345678' } })).status).toBe(403);
@@ -1152,6 +1174,79 @@ describe('PayHub end-to-end', () => {
     const t = await api('POST', '/admin/sms/test', { token: maker.token, body: { phone: '01012345678' } });
     expect(t.body).toEqual({ ok: true, error: null });
     expect(smsBox.at(-1)!.phone).toBe('01012345678');
+  });
+
+  test('agent favorites and recent accounts: own numbers only, encrypted, soft delete', async (t) => {
+    const post = (path: string, body: unknown) => api('POST', path, { token: device.token, headers: { 'x-device-id': device.uid }, body });
+    const ids: number[] = [];
+    t.after(async () => { for (const id of ids) await post(`/agent/v1/favorites/${id}/delete`, {}); });
+
+    // آخر الأرقام من عمليات الوكيل الناجحة — الرقم كامل (هو اللي كتبه)
+    const recent = await device.get('/agent/v1/recent-accounts?service=VODAFONE_TOPUP');
+    expect(recent.status).toBe(200);
+    const r0 = recent.body.items.find((i: { account: string }) => i.account === '01012345670');
+    expect(r0).toBeTruthy();
+    expect(r0.count).toBeGreaterThanOrEqual(1);
+    expect(recent.body.items.length).toBeLessThanOrEqual(8);
+    expect((await device.get('/agent/v1/recent-accounts?service=NOPE')).status).toBe(404);
+
+    expect((await post('/agent/v1/favorites', { serviceCode: 'VODAFONE_TOPUP', account: '123' })).body.error.code).toBe('INVALID_ACCOUNT');
+    expect((await post('/agent/v1/favorites', { serviceCode: 'VODAFONE_TOPUP', account: '01012345670', extra: 1 })).status).toBe(400);
+    const a = await post('/agent/v1/favorites', { serviceCode: 'VODAFONE_TOPUP', account: '01012345670', label: 'عم حسن' });
+    expect(a.status).toBe(201);
+    ids.push(a.body.id);
+    // نفس الرقم تاني = نفس العنصر (من غير تكرار) والاسم يتحدث
+    const again = await post('/agent/v1/favorites', { serviceCode: 'VODAFONE_TOPUP', account: '01012345670', label: 'الحاج حسن' });
+    expect(again.body.id).toBe(a.body.id);
+
+    const list = await device.get('/agent/v1/favorites');
+    const f = list.body.items.find((i: { id: number }) => i.id === a.body.id);
+    expect(f).toMatchObject({ account: '01012345670', label: 'الحاج حسن', service: { code: 'VODAFONE_TOPUP', active: true } });
+    const row = await db.db.selectFrom('agent_favorites').select(['account_enc']).where('id', '=', a.body.id).executeTakeFirstOrThrow();
+    expect(Buffer.from(row.account_enc).toString('latin1')).not.toContain('01012345670');
+    expect((await device.get('/agent/v1/recent-accounts?service=VODAFONE_TOPUP')).body.items
+      .find((i: { account: string }) => i.account === '01012345670')).toMatchObject({ favoriteId: a.body.id, label: 'الحاج حسن' });
+
+    expect((await post(`/agent/v1/favorites/${a.body.id}/rename`, { label: 'حسن' })).status).toBe(204);
+    expect((await post(`/agent/v1/favorites/${a.body.id}/delete`, {})).status).toBe(204);
+    expect((await post(`/agent/v1/favorites/${a.body.id}/delete`, {})).status).toBe(404);
+    expect((await device.get('/agent/v1/favorites')).body.items.some((i: { id: number }) => i.id === a.body.id)).toBe(false);
+    // الرجوع بعد الحذف بيرجّع نفس الصف
+    const back = await post('/agent/v1/favorites', { serviceCode: 'VODAFONE_TOPUP', account: '01012345670' });
+    expect(back.body.id).toBe(a.body.id);
+  });
+
+  test('catalog logos: image only, stored in DB, public by hash, shown in agent catalog', async (t) => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const cats = await api('GET', '/admin/catalog/categories', { token: maker.token });
+    const cat = cats.body.find((c: { code: string }) => c.code === 'MOBILE') ?? cats.body[0];
+    t.after(async () => { await api('POST', `/admin/catalog/categories/${cat.id}/logo/remove`, { token: maker.token }); });
+
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64');
+    expect((await api('POST', `/admin/catalog/categories/${cat.id}/logo`, { token: maker.token, body: { contentBase64: svg } })).body.error.code).toBe('UNSUPPORTED_FILE');
+    expect((await api('POST', `/admin/catalog/categories/999999/logo`, { token: maker.token, body: { contentBase64: png } })).status).toBe(404);
+    expect((await api('POST', `/admin/catalog/agents/${cat.id}/logo`, { token: maker.token, body: { contentBase64: png } })).status).toBe(400);
+
+    const up = await api('POST', `/admin/catalog/categories/${cat.id}/logo`, { token: maker.token, body: { contentBase64: png } });
+    expect(up.status).toBe(201);
+    expect(up.body.logo).toMatch(/^[0-9a-f]{64}$/);
+    expect((await api('GET', '/admin/catalog/categories', { token: maker.token })).body.find((c: { id: number }) => c.id === cat.id).logo).toBe(up.body.logo);
+
+    // الصورة عامة بالبصمة ومن غير تسجيل دخول
+    const res = await fetch(`${base}/api/catalog-logos/${up.body.logo}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('cache-control')).toContain('immutable');
+    expect(Buffer.from(await res.arrayBuffer()).toString('base64')).toBe(png);
+    expect((await fetch(`${base}/api/catalog-logos/not-a-hash`)).status).toBe(404);
+
+    const tree = (await device.get('/agent/v1/catalog')).body.tree as { code: string; logo: string | null }[];
+    const node = tree.find((n) => n.code === cat.code);
+    if (node) expect(node.logo).toBe(up.body.logo);
+
+    expect((await api('POST', `/admin/catalog/categories/${cat.id}/logo/remove`, { token: maker.token })).status).toBe(204);
+    expect((await api('POST', `/admin/catalog/categories/${cat.id}/logo/remove`, { token: maker.token })).status).toBe(404);
+    expect((await api('GET', '/admin/catalog/categories', { token: maker.token })).body.find((c: { id: number }) => c.id === cat.id).logo).toBeNull();
   });
 
   test('SMS settings from the admin panel: encrypted token, validation, permissions, used for sending', async (t) => {

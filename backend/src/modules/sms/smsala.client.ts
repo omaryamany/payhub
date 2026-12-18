@@ -43,6 +43,34 @@ export function mapDlrStatus(v: unknown): DlrStatus {
   }
 }
 
+/** الحقول اللي SMSala ممكن يحط فيها سبب عدم الوصول (الأسماء بتختلف بين التقرير والاستعلام) */
+const REASON_KEYS = ['ErrorDescription', 'errorDescription', 'ErrorMessage', 'errorMessage', 'DlrDescription', 'dlrDescription',
+  'Description', 'description', 'Reason', 'reason', 'Remarks', 'remarks', 'StatusDescription', 'statusDescription'];
+const CODE_KEYS = ['ErrorCode', 'errorCode', 'DlrErrorCode', 'dlrErrorCode'];
+
+/**
+ * سبب عدم الوصول من رد SMSala — نص قصير آمن للعرض:
+ * من غير رموز تحكم، والأرقام الطويلة (زي رقم الموبايل) متخبية، وبحد أقصى 200 حرف.
+ */
+export function dlrReason(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const o = item as Record<string, unknown>;
+  const pick = (keys: string[]) => {
+    for (const k of keys) {
+      const v = o[k];
+      if ((typeof v === 'string' && v.trim()) || typeof v === 'number') return String(v).trim();
+    }
+    return '';
+  };
+  const clean = (t: string) => t.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\d{7,}/g, (d) => `${d.slice(0, 3)}****${d.slice(-2)}`).trim();
+  const text = clean(pick(REASON_KEYS));
+  const code = clean(pick(CODE_KEYS));
+  // "Delivered" أو "Success" مش سبب
+  if (/^(delivered|success|message submitted|ok)$/i.test(text) && !code) return null;
+  const out = [text, code && code !== '0' && !text.includes(code) ? `(كود ${code})` : ''].filter(Boolean).join(' ');
+  return out ? out.slice(0, 200) : null;
+}
+
 /** رقم مصري محلي (01xxxxxxxxx) → دولي من غير + (201xxxxxxxxx) زي ما SMSala طالب */
 export function toInternational(phone: string): string {
   const d = phone.replace(/[^0-9]/g, '');
@@ -122,12 +150,13 @@ export class SmsalaClient {
   }
 
   /** حالة الوصول لرسالة (لو تقرير الوصول اتأخر) */
-  async status(messageId: string): Promise<DlrStatus> {
+  async status(messageId: string): Promise<{ status: DlrStatus; reason: string | null }> {
     const res = await this.post('/Dlr/GetDetails', { apiToken: this.cfg.apiToken, messageId: Number(messageId) }) as {
-      IsSuccess?: boolean; ReturnData?: { DlrStatus?: unknown }[];
+      IsSuccess?: boolean; ReturnData?: Record<string, unknown>[];
     };
     if (!res?.IsSuccess) throw new SmsalaError('SMSala رفض الاستعلام');
-    return mapDlrStatus(res.ReturnData?.[0]?.DlrStatus);
+    const item = res.ReturnData?.[0];
+    return { status: mapDlrStatus(item?.DlrStatus ?? item?.dlrStatus), reason: dlrReason(item) };
   }
 }
 
