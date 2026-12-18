@@ -15,9 +15,12 @@ export interface SmsalaConfig {
 
 export type SmsalaMessageType = 'PROMO' | 'TRANSACTIONAL' | 'OTP';
 const MESSAGE_TYPE: Record<SmsalaMessageType, string> = { PROMO: '1', TRANSACTIONAL: '2', OTP: '3' };
-// 1 = ASCII — 8 = UCS2 (يونيكود: لازم للعربي)
-const ENCODING_ASCII = '1';
-const ENCODING_UCS2 = '8';
+/**
+ * الترميز: دايمًا 1 — حتى للعربي. SMSala بيحوّل العربي بنفسه.
+ * اتجرب على الحساب الحقيقي (2026-12-18): ترميز 8 الشبكة رفضته ("No Error" كود 1)،
+ * وترميز 1 بيوصّل العربي تمام (نفس اللي شغال في ميزان برو على نفس الحساب واسم المرسل).
+ */
+const ENCODING = '1';
 
 export interface SmsalaSendResult {
   ok: boolean;
@@ -41,6 +44,14 @@ export function mapDlrStatus(v: unknown): DlrStatus {
     case 'enroute': case '1': case 'accepted': case '6': case 'submitted': return 'SUBMITTED';
     default: return 'UNKNOWN';
   }
+}
+
+/**
+ * JSON.parse بيقرّب أي رقم أكبر من 2^53 (رقم الرسالة عند SMSala 19 رقم: 2026121808005718473 بيبقى ...718500).
+ * فبنحوّل أي رقم صحيح من 16 رقم أو أكتر لنص قبل القراية عشان يفضل زي ما هو.
+ */
+export function parseJsonExact(text: string): unknown {
+  return JSON.parse(text.replace(/([:\[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g, '$1"$2"'));
 }
 
 /** الحقول اللي SMSala ممكن يحط فيها سبب عدم الوصول (الأسماء بتختلف بين التقرير والاستعلام) */
@@ -93,6 +104,7 @@ export function smsParts(text: string): number {
 export class SmsalaClient {
   constructor(private readonly cfg: SmsalaConfig, private readonly fetchImpl: typeof fetch = fetch) {}
 
+  /** body ممكن يبقى JSON جاهز (نص) عشان نبعت أرقام كبيرة من غير تقريب */
   private async post(path: string, body: unknown): Promise<unknown> {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), this.cfg.timeoutMs);
@@ -100,13 +112,13 @@ export class SmsalaClient {
       const r = await this.fetchImpl(`${this.cfg.baseUrl.replace(/\/+$/, '')}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(body),
+        body: typeof body === 'string' ? body : JSON.stringify(body),
         signal: ac.signal,
       });
       const text = await r.text();
       if (!r.ok) throw new SmsalaError(`HTTP ${r.status}`);
       try {
-        return JSON.parse(text);
+        return parseJsonExact(text);
       } catch {
         throw new SmsalaError('رد مش مفهوم من SMSala');
       }
@@ -124,7 +136,7 @@ export class SmsalaClient {
     const payload = [{
       apiToken: this.cfg.apiToken,
       messageType: MESSAGE_TYPE[opts.type],
-      messageEncoding: isAscii(text) ? ENCODING_ASCII : ENCODING_UCS2,
+      messageEncoding: ENCODING,
       destinationAddress: toInternational(phone),
       sourceAddress: this.cfg.senderId,
       messageText: text,
@@ -150,13 +162,20 @@ export class SmsalaClient {
   }
 
   /** حالة الوصول لرسالة (لو تقرير الوصول اتأخر) */
-  async status(messageId: string): Promise<{ status: DlrStatus; reason: string | null }> {
-    const res = await this.post('/Dlr/GetDetails', { apiToken: this.cfg.apiToken, messageId: Number(messageId) }) as {
-      IsSuccess?: boolean; ReturnData?: Record<string, unknown>[];
+  async status(messageId: string): Promise<{ status: DlrStatus; reason: string | null; raw: string | null }> {
+    if (!/^\d{1,25}$/.test(messageId)) throw new SmsalaError('رقم رسالة غير صالح');
+    // الرقم بيتبعت زي ما هو (رقم JSON) من غير ما يعدي على Number()
+    const body = `{"apiToken":${JSON.stringify(this.cfg.apiToken)},"messageId":${messageId}}`;
+    const res = await this.post('/Dlr/GetDetails', body) as {
+      IsSuccess?: boolean; ReturnData?: Record<string, unknown>[] | Record<string, unknown>; ReturnMessage?: unknown; Message?: unknown;
     };
-    if (!res?.IsSuccess) throw new SmsalaError('SMSala رفض الاستعلام');
-    const item = res.ReturnData?.[0];
-    return { status: mapDlrStatus(item?.DlrStatus ?? item?.dlrStatus), reason: dlrReason(item) };
+    if (!res?.IsSuccess) {
+      const why = dlrReason({ Remarks: res?.ReturnMessage ?? res?.Message });
+      throw new SmsalaError(why ? `SMSala رفض الاستعلام: ${why}` : 'SMSala رفض الاستعلام');
+    }
+    const item = Array.isArray(res.ReturnData) ? res.ReturnData[0] : res.ReturnData;
+    const raw = item?.DlrStatus ?? item?.dlrStatus;
+    return { status: mapDlrStatus(raw), reason: dlrReason(item), raw: raw == null ? null : String(raw).slice(0, 40) };
   }
 }
 

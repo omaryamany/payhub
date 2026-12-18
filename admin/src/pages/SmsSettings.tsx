@@ -31,6 +31,7 @@ export function SmsSettingsPage() {
   const { data, error, reload } = useLoad(() => get<SmsPage>(`/admin/sms${qs({ status, page })}`), [status, page]);
   const [phone, setPhone] = useState('');
   const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; error: string | null } | null>(null);
   const test = useAction();
   const act = useAction();
@@ -41,6 +42,7 @@ export function SmsSettingsPage() {
     <>
       <PageHeader title="الرسائل (SMS)" subtitle="مزود الرسائل وسجل الإرسال — نص الرسائل نفسه ما بيتخزنش (فيه أكواد وكلمات سر)" />
       <ErrorBox error={error ?? act.error} />
+      {note && <div className="alert small" role="status">{note}</div>}
       {c && (
         <div className="grid-2">
           <Card title="المزود" actions={can('sms.manage') && !editing && <button className="btn ghost sm" onClick={() => setEditing(true)}>تعديل الإعدادات</button>}>
@@ -117,7 +119,11 @@ export function SmsSettingsPage() {
                       <td className="mono small" dir="ltr">{m.provider_msg_id ?? '—'}</td>
                       <td>{m.latency_ms == null ? '—' : `${count(m.latency_ms)} م.ث`}</td>
                       <td>{m.provider_msg_id && (m.status === 'SUBMITTED' || m.status === 'UNKNOWN') && (
-                        <button className="btn ghost sm" disabled={act.busy} onClick={() => void act.run(async () => { await post(`/admin/sms/${m.id}/refresh`); await reload(); })}>
+                        <button className="btn ghost sm" disabled={act.busy} onClick={() => void act.run(async () => {
+                          const r = await post<{ status: string; raw: string | null }>(`/admin/sms/${m.id}/refresh`);
+                          setNote(r.status === 'UNKNOWN' ? `SMSala لسه ما عندوش حالة للرسالة دي${r.raw ? ` (رد: ${r.raw})` : ''} — جرّب كمان شوية` : null);
+                          await reload();
+                        })}>
                           <Icon name="refresh" size={14} />تحديث
                         </button>
                       )}</td>

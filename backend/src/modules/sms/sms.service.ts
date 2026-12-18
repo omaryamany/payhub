@@ -10,7 +10,7 @@ import type { SmsStatus } from '../../common/db/types';
 import { AppError, Errors, ZodPipe } from '../../common/errors/errors';
 import { Meta, type RequestMeta } from '../../common/http/request-meta';
 import { env, isDemo, isProd } from '../../config/env';
-import { dlrReason, mapDlrStatus, smsParts, SmsalaClient, toInternational, type SmsalaMessageType } from './smsala.client';
+import { dlrReason, mapDlrStatus, parseJsonExact, SmsalaError, smsParts, SmsalaClient, toInternational, type SmsalaMessageType } from './smsala.client';
 
 /**
  * إرسال رسائل SMS. المزود وإعداداته بتتظبط من لوحة الإدارة (جدول sms_settings، والتوكن متشفر)؛
@@ -31,7 +31,11 @@ const DLR_HINT: Record<'UNDELIVERED' | 'EXPIRED' | 'REJECTED', string> = {
   EXPIRED: 'انتهت مهلتها من غير ما توصل — غالبًا الموبايل مقفول أو خارج التغطية',
 };
 
-const TYPE_FOR: Record<SmsPurpose, SmsalaMessageType> = { OTP: 'OTP', PASSWORD: 'TRANSACTIONAL', TEST: 'TRANSACTIONAL', NOTICE: 'TRANSACTIONAL' };
+/**
+ * كل رسائلنا بتتبعت كنوع 3 (OTP): اسم المرسل متوافق عليه لمصر على المسار ده،
+ * ورسالة اتبعتت كنوع 2 (TRANSACTIONAL) الشبكة رفضتها. نفس اللي شغال في ميزان برو.
+ */
+const TYPE_FOR: Record<SmsPurpose, SmsalaMessageType> = { OTP: 'OTP', PASSWORD: 'OTP', TEST: 'OTP', NOTICE: 'OTP' };
 
 /** عنوان SMSala لازم يكون https وعلى دومين smsala.com — عشان التوكن ما يتبعتش لأي سيرفر تاني */
 export const SMSALA_URL = /^https:\/\/([a-z0-9-]+\.)*smsala\.com\/?$/i;
@@ -201,6 +205,7 @@ export class SmsService {
     const pid = body.messageId ?? body.MessageId;
     if (pid != null && msg.provider_msg_id && String(pid) !== msg.provider_msg_id) throw Errors.notFound('SMS');
     const status = mapDlrStatus(body.dlrStatus ?? body.DlrStatus);
+    this.log.log({ smsId: id, dlr: String(body.dlrStatus ?? body.DlrStatus ?? '').slice(0, 40), status }, 'SMS delivery report');
     // حالة نهائية ما بترجعش لورا (تقرير متأخر "في الطريق" بعد "وصلت")
     if (status === 'UNKNOWN' || (status === 'SUBMITTED' && msg.status !== 'SENDING')) return { ok: true, updated: false };
     await this.saveDlr(id, status, dlrReason(body));
@@ -215,11 +220,13 @@ export class SmsService {
     let r;
     try {
       r = await this.smsala(cfg).status(msg.provider_msg_id);
-    } catch {
-      throw new AppError(502, 'PROVIDER_UNREACHABLE', 'SMSala ما ردش — حاول تاني');
+    } catch (e) {
+      // رسالة SMSala نفسها (من غير التوكن) — عشان المراجع يعرف المشكلة
+      throw new AppError(502, 'PROVIDER_ERROR', e instanceof SmsalaError ? e.message : 'SMSala ما ردش — حاول تاني');
     }
+    this.log.log({ smsId: id, dlr: r.raw, status: r.status }, 'SMS status refreshed');
     const error = r.status === 'UNKNOWN' ? null : await this.saveDlr(id, r.status, r.reason);
-    return { status: r.status, error };
+    return { status: r.status, raw: r.raw, error };
   }
 
   /**
@@ -354,7 +361,12 @@ export class SmsCallbacksController {
   constructor(private readonly sms: SmsService) {}
 
   @Post('smsala/:id/:sig') @HttpCode(200)
-  receive(@Param('id', ParseIntPipe) id: number, @Param('sig') sig: string, @Body() body: unknown) {
+  receive(@Param('id', ParseIntPipe) id: number, @Param('sig') sig: string, @Body() raw: unknown) {
+    // الجسم بيوصل نص (شوف main.ts) عشان رقم الرسالة الكبير ما يتقرّبش
+    let body = raw;
+    if (typeof raw === 'string') {
+      try { body = raw.trim() ? parseJsonExact(raw) : {}; } catch { body = {}; }
+    }
     const b = Array.isArray(body) ? body[0] : body;
     return this.sms.handleCallback(id, sig, (b && typeof b === 'object' ? b : {}) as Record<string, unknown>);
   }

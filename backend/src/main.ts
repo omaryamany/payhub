@@ -36,6 +36,8 @@ export async function createApp() {
   const logoJson = express.json({ limit: '400kb' });
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
     req.method === 'POST' && /^\/api\/admin\/catalog\/(categories|services)\/\d+\/logo\/?$/.test(req.path) ? logoJson(req, res, next) : next());
+  // تقارير وصول SMSala: نقرا الجسم نص ونفكه بنفسنا عشان رقم الرسالة (19 رقم) ما يتقرّبش
+  app.use('/api/sms-callbacks', express.text({ type: ['application/json', 'text/*'], limit: '16kb' }));
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS

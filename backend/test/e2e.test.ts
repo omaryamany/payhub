@@ -11,7 +11,7 @@ import { createApp } from '../src/main';
 import { hashSecret } from '../src/common/auth/passwords';
 import { Database } from '../src/common/db/database';
 import { SmsService } from '../src/modules/sms/sms.service';
-import { dlrReason, mapDlrStatus, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
+import { dlrReason, mapDlrStatus, parseJsonExact, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
 import { PaymentsService } from '../src/modules/payments/payments.service';
 import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
 import { toCsv } from '../src/modules/reports/reports.service';
@@ -1085,7 +1085,7 @@ describe('PayHub end-to-end', () => {
     expect(ar).toMatchObject({ ok: true, messageId: '4321', error: null, parts: 1 });
     expect(calls[0]!.url).toBe('https://sms.example/SendSmsV2');
     expect(calls[0]!.body).toEqual([{
-      apiToken: 'tok-secret-123', messageType: '3', messageEncoding: '8', destinationAddress: '201012345678',
+      apiToken: 'tok-secret-123', messageType: '3', messageEncoding: '1', destinationAddress: '201012345678',
       sourceAddress: 'PayHub', messageText: 'كود التفعيل 123456', userReferenceId: '77', callBackUrl: 'https://x/cb',
     }]);
     await c.send('201112345678', 'hello', { type: 'TRANSACTIONAL', reference: '78' });
@@ -1115,20 +1115,23 @@ describe('PayHub end-to-end', () => {
     expect(dlrReason({ errorCode: 34 })).toBe('(كود 34)');
     expect(dlrReason({ Remarks: 'x'.repeat(500) })!.length).toBe(200);
     expect(dlrReason(null)).toBeNull();
+    // رقم الرسالة عند SMSala (19 رقم) لازم يفضل زي ما هو من غير تقريب
+    expect(parseJsonExact('[{"MessageId": 2026121808005718473,"OperationCode":0,"x":[1,12345678901234567]}]'))
+      .toEqual([{ MessageId: '2026121808005718473', OperationCode: 0, x: [1, '12345678901234567'] }]);
   });
 
   test('SMS log, signed delivery reports and the admin SMS page', async () => {
     const sms = app.get(SmsService);
     let ok = true;
     sms.useClient(new SmsalaClient({ baseUrl: 'https://sms.example', apiToken: 'tok', senderId: 'PayHub', timeoutMs: 2000 },
-      (async () => new Response(JSON.stringify([ok
-        ? { MessageId: 9001, OperationCode: 0, Status: 'Success', Remarks: 'Message Submitted' }
-        : { MessageId: null, OperationCode: 3, Status: 'Failed', Remarks: 'Invalid sender' }]))) as unknown as typeof fetch));
+      (async () => new Response(ok
+          ? '[{"MessageId":2026121808005718473,"OperationCode":0,"Status":"Success","Remarks":"Message Submitted"}]'
+          : JSON.stringify([{ MessageId: null, OperationCode: 3, Status: 'Failed', Remarks: 'Invalid sender' }]))) as unknown as typeof fetch));
     const viaSmsala = (sms as unknown as { sendSmsala: (p: string, t: string, k: string) => Promise<void> }).sendSmsala.bind(sms);
 
     await viaSmsala('01098765432', 'كلمة السر المؤقتة: abc123', 'PASSWORD');
     const row = await db.db.selectFrom('sms_messages').selectAll().orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
-    expect(row).toMatchObject({ provider: 'smsala', purpose: 'PASSWORD', status: 'SUBMITTED', provider_msg_id: '9001', phone_masked: '010****432' });
+    expect(row).toMatchObject({ provider: 'smsala', purpose: 'PASSWORD', status: 'SUBMITTED', provider_msg_id: '2026121808005718473', phone_masked: '010****432' });
     // نص الرسالة مش متخزن في أي مكان
     expect(JSON.stringify(row)).not.toContain('abc123');
 
@@ -1142,7 +1145,7 @@ describe('PayHub end-to-end', () => {
     expect(sms.callbackUrl(row.id)).toContain(`/api/sms-callbacks/smsala/${row.id}/${sig}`);
     expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${'0'.repeat(40)}`, { body: { dlrStatus: 'Delivered' } })).status).toBe(404);
     expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { messageId: 1, dlrStatus: 'Delivered' } })).status).toBe(404);
-    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { messageId: 9001, operationCode: 0, status: 'Success', dlrStatus: 'Delivered' } })).body).toEqual({ ok: true, updated: true });
+    expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { raw: '{"messageId":2026121808005718473,"operationCode":0,"status":"Success","dlrStatus":"Delivered"}' })).body).toEqual({ ok: true, updated: true });
     // تقرير متأخر "في الطريق" ما يرجعش الحالة لورا
     expect((await api('POST', `/sms-callbacks/smsala/${row.id}/${sig}`, { body: { dlrStatus: 'Enroute' } })).body).toEqual({ ok: true, updated: false });
     expect((await db.db.selectFrom('sms_messages').select('status').where('id', '=', row.id).executeTakeFirstOrThrow()).status).toBe('DELIVERED');
@@ -1151,10 +1154,17 @@ describe('PayHub end-to-end', () => {
     ok = true;
     await viaSmsala('01098765432', 'x', 'TEST');
     const r2 = await db.db.selectFrom('sms_messages').select('id').orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
-    expect((await api('POST', `/sms-callbacks/smsala/${r2.id}/${sms.callbackSig(r2.id)}`, { body: { messageId: 9001, dlrStatus: 'Rejected', errorDescription: 'Unregistered sender' } })).body)
+    expect((await api('POST', `/sms-callbacks/smsala/${r2.id}/${sms.callbackSig(r2.id)}`, { body: { dlrStatus: 'Rejected', errorDescription: 'Unregistered sender' } })).body)
       .toEqual({ ok: true, updated: true });
     expect(await db.db.selectFrom('sms_messages').select(['status', 'error']).where('id', '=', r2.id).executeTakeFirstOrThrow())
       .toEqual({ status: 'REJECTED', error: 'سبب SMSala: Unregistered sender' });
+    // "تحديث": الاستعلام بيبعت رقم الرسالة كامل (من غير تقريب) ويرجّع السبب
+    const c2 = new SmsalaClient({ baseUrl: 'https://sms.example', apiToken: 'tok', senderId: 'PayHub', timeoutMs: 2000 },
+      (async (_u: string, init: { body: string }) => new Response(init.body.includes('"messageId":2026121808005718473')
+        ? '{"IsSuccess":true,"ReturnData":[{"DlrStatus":"Rejected","ErrorDescription":"Sender not approved"}]}'
+        : '{"IsSuccess":false,"ReturnMessage":"Invalid message id"}')) as unknown as typeof fetch);
+    expect(await c2.status('2026121808005718473')).toEqual({ status: 'REJECTED', reason: 'Sender not approved', raw: 'Rejected' });
+    await expect(c2.status('2026121808005718500')).rejects.toThrow('SMSala رفض الاستعلام: Invalid message id');
     // من غير سبب: شرح عام للحالة
     await viaSmsala('01098765432', 'x', 'TEST');
     const r3 = await db.db.selectFrom('sms_messages').select('id').orderBy('id', 'desc').limit(1).executeTakeFirstOrThrow();
