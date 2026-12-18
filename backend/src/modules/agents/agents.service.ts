@@ -36,11 +36,16 @@ export function isValidEgyptianNationalId(id: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d && dt.getTime() < Date.now();
 }
 
+/**
+ * كلمة سر مؤقتة: 8 أرقام بس (أول رقم مش صفر).
+ * SMSala بيوصّل رسائلنا لمصر واتساب بقالب تحقق ثابت بياخد "الكود" بس من النص —
+ * حروف مع أرقام كانت هتوصل ناقصة أو غلط. مؤقتة ولازم تتغير أول دخول، والدخول عليه حد محاولات.
+ * لازم الرسالة يبقى فيها الرقم ده لوحده (من غير أي أرقام تانية).
+ */
 function tempPassword(): string {
-  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let s = '';
-  for (let i = 0; i < 10; i++) s += chars[randomInt(chars.length)];
-  return s.slice(0, 5) + randomInt(10) + s.slice(5);
+  let s = String(1 + randomInt(9));
+  for (let i = 0; i < 7; i++) s += randomInt(10);
+  return s;
 }
 
 @Injectable()

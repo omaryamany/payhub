@@ -74,7 +74,7 @@ export function SmsSettingsPage() {
                 setResult(null);
                 void test.run(async () => { setResult(await post<{ ok: boolean; error: string | null }>('/admin/sms/test', { phone })); await reload(); });
               }}>
-                <Field label="رقم الموبايل" hint="هتوصله رسالة بشكل كود تحقق تجريبي (كود عشوائي مش بيستخدم في أي حاجة)">
+                <Field label="رقم الموبايل" hint="هتوصله على واتساب من حساب SMSala (Africala) كود تحقق تجريبي عشوائي مش بيستخدم في أي حاجة">
                   <input required dir="ltr" inputMode="tel" pattern="01[0125][0-9]{8}" maxLength={11} value={phone} onChange={(e) => setPhone(e.target.value)} />
                 </Field>
                 <ErrorBox error={test.error} />

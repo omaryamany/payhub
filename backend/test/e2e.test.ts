@@ -209,6 +209,9 @@ describe('PayHub end-to-end', () => {
 
   test('agent binds device with OTP, then completes setup (signed)', async () => {
     const tempPw = smsBox.filter((s) => s.phone === phone).pop()!.text.match(/: ([a-z0-9]+)/)![1]!;
+    // 8 أرقام بس، ومفيش أي رقم تاني في الرسالة (قالب واتساب بياخد الكود بس)
+    expect(tempPw).toMatch(/^[1-9][0-9]{7}$/);
+    expect(smsBox.filter((s) => s.phone === phone).pop()!.text.match(/[0-9]+/g)).toEqual([tempPw]);
     const l = await api('POST', '/agent/v1/auth/login', { body: { phone, password: tempPw, deviceUid: device.uid, publicKey: device.pub } });
     expect(l.body.next).toBe('OTP');
     const otp = smsBox.filter((s) => s.phone === phone).pop()!.text.match(/([0-9]{6})/)![1]!;
