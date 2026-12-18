@@ -113,7 +113,7 @@ export function reconcile(ours: OurTx[], theirs: StatementRow[]) {
       else if (t.amount !== row.amount) items.push({ ...base, issue: 'AMOUNT_MISMATCH' });
       else matched++;
     } else if (t?.status === 'SUCCESS') {
-      // المزود بيقول فشلت واحنا اعتبرناها ناجحة وخصمنا من الوكيل
+      // المزود بيقول فشلت واحنا اعتبرناها ناجحة وخصمنا من التاجر
       items.push({ ...base, issue: 'STATUS_MISMATCH' });
     }
     // فاشلة عند الطرفين أو فاشلة عند المزود ومش عندنا: مفيش فلوس اتحركت، فمش بتتعد مطابقة ولا فرق

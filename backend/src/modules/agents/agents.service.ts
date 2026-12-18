@@ -124,7 +124,7 @@ export class AgentsService {
   }
 
   /**
-   * إضافة وكيل (حالته PENDING_KYC لحد ما موظف تاني يراجعه).
+   * إضافة تاجر (حالته PENDING_KYC لحد ما موظف تاني يراجعه).
    * adminId = null يعني التاجر سجّل نفسه من التطبيق؛ onCreated بيتنفذ جوه نفس الـ transaction.
    */
   async create(adminId: number | null, input: CreateAgentInput, meta: RequestMeta,
@@ -167,20 +167,20 @@ export class AgentsService {
       } catch (e) {
         if (!isDuplicateKey(e)) throw e;
         const msg = String((e as Error).message);
-        if (msg.includes('phone_hash')) throw Errors.conflict('PHONE_EXISTS', 'رقم الموبايل ده متسجل لوكيل تاني');
-        if (msg.includes('national_id_hash')) throw Errors.conflict('NATIONAL_ID_EXISTS', 'الرقم القومي ده متسجل لوكيل تاني');
+        if (msg.includes('phone_hash')) throw Errors.conflict('PHONE_EXISTS', 'رقم الموبايل ده متسجل لتاجر تاني');
+        if (msg.includes('national_id_hash')) throw Errors.conflict('NATIONAL_ID_EXISTS', 'الرقم القومي ده متسجل لتاجر تاني');
         // تكرار في الكود العشوائي → نجرب تاني
       }
     }
     throw new Error('Could not allocate agent code');
   }
 
-  /** مراجعة KYC: اللي سجّل الوكيل ما ينفعش يوافق عليه (Maker-Checker) */
+  /** مراجعة KYC: اللي سجّل التاجر ما ينفعش يوافق عليه (Maker-Checker) */
   async approveKyc(adminId: number, id: number, meta: RequestMeta) {
     const { phone, password } = await this.database.tx(async (trx) => {
       const a = await trx.selectFrom('agents').select(['status', 'created_by', 'phone_enc']).where('id', '=', id).forUpdate().executeTakeFirst();
       if (!a) throw Errors.notFound('AGENT');
-      if (a.status !== 'PENDING_KYC') throw Errors.conflict('NOT_PENDING', 'الوكيل مش في انتظار المراجعة');
+      if (a.status !== 'PENDING_KYC') throw Errors.conflict('NOT_PENDING', 'التاجر مش في انتظار المراجعة');
       if (a.created_by === adminId) throw Errors.makerChecker();
       const pw = tempPassword();
       await trx.updateTable('agents').set({
@@ -189,7 +189,7 @@ export class AgentsService {
       await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'agent.kyc_approve', targetType: 'agent', targetId: id, meta }, trx);
       return { phone: this.crypto.decrypt(a.phone_enc, 'agents.phone'), password: pw };
     });
-    // كلمة السر المؤقتة بتروح SMS للوكيل مباشرة — ما بتظهرش للموظف
+    // كلمة السر المؤقتة بتروح SMS للتاجر مباشرة — ما بتظهرش للموظف
     // لو الرسالة ما اتبعتتش: الحساب اتفعل خلاص، والموظف يبعت كلمة سر جديدة من "إعادة تعيين الدخول"
     try {
       await this.sms.send(phone, `تم تفعيل حسابك. كلمة السر المؤقتة: ${password}\nغيّرها أول ما تدخل.`, 'PASSWORD');
@@ -268,7 +268,7 @@ export class AgentsService {
     const pw = tempPassword();
     const a = await this.database.db.selectFrom('agents').select(['phone_enc', 'status']).where('id', '=', id).executeTakeFirst();
     if (!a) throw Errors.notFound('AGENT');
-    if (a.status !== 'ACTIVE') throw Errors.conflict('NOT_ACTIVE', 'الوكيل غير مفعل');
+    if (a.status !== 'ACTIVE') throw Errors.conflict('NOT_ACTIVE', 'التاجر غير مفعل');
     await this.database.db.updateTable('agents').set({
       password_hash: await hashSecret(pw), must_change_password: true, failed_logins: 0, locked_until: null,
     }).where('id', '=', id).execute();

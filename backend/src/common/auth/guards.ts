@@ -165,7 +165,7 @@ export class AgentGuard implements CanActivate {
 export const Perm = (...perms: string[]) => SetMetadata(PERMS_KEY, perms);
 export const AllowPasswordChange = () => SetMetadata(ALLOW_PWC_KEY, true);
 export const AllowSetup = () => SetMetadata(ALLOW_SETUP_KEY, true);
-/** الطلب لازم يكون موقّع من جهاز الوكيل */
+/** الطلب لازم يكون موقّع من جهاز التاجر */
 export const Signed = () => SetMetadata(SIGNED_KEY, true);
 
 export const AdminAuth = () => applyDecorators(UseGuards(AdminGuard));

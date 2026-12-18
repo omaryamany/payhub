@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { get, patch, post, qs } from '../api/client';
+import { fetchBlob, get, patch, post, qs } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Icon } from '../components/Icon';
 import { BackLink, Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, count, date, money, statusLabel, statusTone, toPiasters, useAction, useLoad } from '../components/ui';
@@ -11,7 +11,7 @@ import { OpenDisputeModal, REASON } from './Control';
 interface Topup {
   id: number; agent_id: number; agent_code: string; shop_name: string; amount: number; method: string; external_ref: string;
   notes: string | null; status: string; requested_by_type: string; decided_by_name: string | null; decided_at: string | null;
-  decision_note: string | null; created_at: string;
+  decision_note: string | null; created_at: string; has_receipt: boolean; receipt_mime: string | null;
 }
 const METHOD: Record<string, string> = { BANK_TRANSFER: 'تحويل بنكي', INSTAPAY: 'InstaPay', CASH_DEPOSIT: 'إيداع نقدي', COLLECTOR: 'مندوب' };
 
@@ -23,11 +23,18 @@ export function TopupsPage() {
   const [creating, setCreating] = useState(false);
   const { data, error, reload } = useLoad(() => get<{ items: Topup[]; total: number }>(`/admin/topups${qs({ status, page })}`), [status, page]);
   const act = useAction();
+  const [receipt, setReceipt] = useState<{ t: Topup; url: string; mime: string } | null>(null);
+
+  /** الإيصال بيتجاب بالتوكن (مش رابط مباشر) — وفتحه بيتسجل في سجل التدقيق */
+  const openReceipt = (t: Topup) => void act.run(async () => {
+    const blob = await fetchBlob(`/admin/topups/${t.id}/receipt`);
+    setReceipt({ t, url: URL.createObjectURL(blob), mime: blob.type || t.receipt_mime || '' });
+  });
 
   const decide = (t: Topup, approve: boolean) => {
     const note = approve ? undefined : window.prompt('سبب الرفض؟') ?? undefined;
     if (!approve && !note) return;
-    if (approve && !window.confirm(`تأكيد شحن ${money(t.amount)} لمحفظة «${t.shop_name}»؟\nاتأكد إن التحويل ${t.external_ref} وصل فعلًا لحساب الشركة.`)) return;
+    if (approve && !window.confirm(`تأكيد شحن ${money(t.amount)} لمحفظة «${t.shop_name}»؟\nاتأكد إن التحويل ${t.external_ref} وصل فعلًا لحساب الشركة${t.has_receipt ? ' وإن الإيصال المرفق مطابق' : ''}.`)) return;
     void act.run(async () => { await post(`/admin/topups/${t.id}/${approve ? 'approve' : 'reject'}`, { note }); await reload(); });
   };
 
@@ -56,13 +63,16 @@ export function TopupsPage() {
                   <div className="req-who">
                     <strong><Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link></strong>
                     <span className="muted small">
-                      <span className="mono">{t.agent_code}</span> · سجّله {t.requested_by_type === 'AGENT' ? 'الوكيل من التطبيق' : 'موظف'} · {t.status === 'PENDING' ? ago(ageMin) : date(t.created_at)}
+                      <span className="mono">{t.agent_code}</span> · سجّله {t.requested_by_type === 'AGENT' ? 'التاجر من التطبيق' : 'موظف'} · {t.status === 'PENDING' ? ago(ageMin) : date(t.created_at)}
                     </span>
                   </div>
                   <div className="req-meta">
                     <small>الطريقة والمرجع</small>
                     <strong>{METHOD[t.method] ?? t.method} · <span className="mono" dir="ltr">{t.external_ref}</span></strong>
                     {t.notes && <span className="muted small">{t.notes}</span>}
+                    {t.has_receipt
+                      ? <button type="button" className="btn ghost sm receipt-btn" disabled={act.busy} onClick={() => openReceipt(t)}><Icon name="eye" size={14} />إيصال الإيداع</button>
+                      : <span className="muted small">من غير إيصال مرفق</span>}
                   </div>
                   <div className="req-amt">
                     <small>المبلغ</small>
@@ -87,6 +97,16 @@ export function TopupsPage() {
         </>
       )}
       {creating && <TopupRequestModal onClose={() => setCreating(false)} onDone={() => { setCreating(false); void reload(); }} />}
+      {receipt && (
+        <Modal title={`إيصال الإيداع — ${receipt.t.shop_name} · ${money(receipt.t.amount)}`} onClose={() => { URL.revokeObjectURL(receipt.url); setReceipt(null); }}>
+          <p className="muted small">{METHOD[receipt.t.method] ?? receipt.t.method} · مرجع <span className="mono" dir="ltr">{receipt.t.external_ref}</span> — طابق المبلغ والمرجع والتاريخ مع كشف البنك.</p>
+          <div className="doc-view">
+            {receipt.mime === 'application/pdf'
+              ? <iframe title="إيصال الإيداع" src={receipt.url} sandbox="" />
+              : <img src={receipt.url} alt="إيصال الإيداع" />}
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
@@ -145,14 +165,14 @@ export function TransactionsPage() {
           <button key={f.value} role="tab" aria-selected={filters.status === f.value} className={`pill${filters.status === f.value ? ' on' : ''}`} onClick={() => set('status', f.value)}>{f.label}</button>
         ))}
       </div>
-      {filters.agentId && <p className="muted">عمليات وكيل واحد — <button className="link" onClick={() => set('agentId', '')}>إلغاء الفلتر</button></p>}
+      {filters.agentId && <p className="muted">عمليات تاجر واحد — <button className="link" onClick={() => set('agentId', '')}>إلغاء الفلتر</button></p>}
       <ErrorBox error={error} />
       <section className="card flush">
         {data && data.items.length === 0 && <div className="empty">مفيش عمليات بالفلتر ده</div>}
         {data && data.items.length > 0 && (
           <>
             <table className="table nowrap">
-              <thead><tr><th>المرجع</th><th>التاريخ</th><th>الوكيل</th><th>الخدمة</th><th>رقم العميل</th><th className="end">المبلغ</th><th className="end">ربح الشركة</th><th>الحالة</th></tr></thead>
+              <thead><tr><th>المرجع</th><th>التاريخ</th><th>التاجر</th><th>الخدمة</th><th>رقم العميل</th><th className="end">المبلغ</th><th className="end">ربح الشركة</th><th>الحالة</th></tr></thead>
               <tbody>
                 {data.items.map((t) => (
                   <tr key={t.id} className={t.status === 'MANUAL_REVIEW' ? 'flagged' : ''}>
@@ -188,7 +208,7 @@ interface TxDetail extends TxRow {
 }
 const RECEIPT_LABEL: Record<string, string> = { pin: 'الرقم السري', serial: 'الرقم المسلسل' };
 
-const ACTOR: Record<string, string> = { SYSTEM: 'النظام', AGENT: 'الوكيل', ADMIN: 'موظف', PROVIDER: 'المزود' };
+const ACTOR: Record<string, string> = { SYSTEM: 'النظام', AGENT: 'التاجر', ADMIN: 'موظف', PROVIDER: 'المزود' };
 
 export function TransactionDetailPage() {
   const { id } = useParams();
@@ -213,7 +233,7 @@ export function TransactionDetailPage() {
           </div>
           <p className="muted">
             {t.service}{t.product && <> · {t.product}</>} — <Link to={`/agents/${t.agent_id}`}>{t.shop_name}</Link>
-            {open && <> · {money(t.amount + t.customer_fee)} محجوزة من محفظة الوكيل</>}
+            {open && <> · {money(t.amount + t.customer_fee)} محجوزة من محفظة التاجر</>}
           </p>
         </div>
         {canDispute && <div className="actions"><button className="btn" onClick={() => setDisputing(true)}><Icon name="ticket" size={16} />فتح شكوى</button></div>}
@@ -234,7 +254,7 @@ export function TransactionDetailPage() {
             <dl className="facts">
               <div><dt>المبلغ</dt><dd>{money(t.amount)}</dd></div>
               <div><dt>رسوم العميل</dt><dd>{money(t.customer_fee)}</dd></div>
-              <div><dt>عمولة الوكيل</dt><dd>{money(t.agent_commission)}</dd></div>
+              <div><dt>عمولة التاجر</dt><dd>{money(t.agent_commission)}</dd></div>
               <div><dt>عمولة المزود</dt><dd>{money(t.provider_commission)}</dd></div>
               <div><dt>رقم العميل</dt><dd className="mono" dir="ltr">{t.billing_account_masked}</dd></div>
               <div><dt>المزود</dt><dd>{t.provider}</dd></div>
@@ -253,7 +273,7 @@ export function TransactionDetailPage() {
               <dl className="facts">
                 {Object.entries(t.receipt).map(([k, v]) => <div key={k}><dt>{RECEIPT_LABEL[k] ?? k}</dt><dd className="mono" dir="ltr">{v}</dd></div>)}
               </dl>
-              <p className="muted small">الرقم الكامل متشفر وبيظهر للوكيل اللي باع بس (للطباعة للعميل). الموظفين بيشوفوا آخر 4 أرقام عشان المطابقة مع المزود.</p>
+              <p className="muted small">الرقم الكامل متشفر وبيظهر للتاجر اللي باع بس (للطباعة للعميل). الموظفين بيشوفوا آخر 4 أرقام عشان المطابقة مع المزود.</p>
             </Card>
           )}
 
@@ -321,7 +341,7 @@ function ResolvePanel({ t, onDone }: { t: TxDetail; onDone: () => void }) {
       </p>
       <form onSubmit={(e) => {
         e.preventDefault();
-        const label = outcome === 'SUCCESS' ? 'نجحت عند المزود' : `ما وصلتش — ${total} ترجع للوكيل`;
+        const label = outcome === 'SUCCESS' ? 'نجحت عند المزود' : `ما وصلتش — ${total} ترجع للتاجر`;
         if (!window.confirm(`تأكيد: ${label}؟\nالقرار نهائي وبيتسجّل باسمك.`)) return;
         void run(async () => { await post(`/admin/transactions/${t.id}/resolve`, { outcome, providerRef: providerRef || undefined, note }); onDone(); });
       }}>
@@ -329,11 +349,11 @@ function ResolvePanel({ t, onDone }: { t: TxDetail; onDone: () => void }) {
           <legend className="sr-only">النتيجة حسب المزود</legend>
           <label className="choice">
             <input type="radio" name="outcome" checked={outcome === 'SUCCESS'} onChange={() => setOutcome('SUCCESS')} />
-            <span><strong>نجحت عند المزود</strong><small>المبلغ يروح للمزود، والوكيل ياخد عمولته</small></span>
+            <span><strong>نجحت عند المزود</strong><small>المبلغ يروح للمزود، والتاجر ياخد عمولته</small></span>
           </label>
           <label className="choice">
             <input type="radio" name="outcome" checked={outcome === 'FAILED'} onChange={() => setOutcome('FAILED')} />
-            <span><strong>ما وصلتش للمزود</strong><small>الـ {total} ترجع لمحفظة الوكيل كاملة</small></span>
+            <span><strong>ما وصلتش للمزود</strong><small>الـ {total} ترجع لمحفظة التاجر كاملة</small></span>
           </label>
         </fieldset>
         {outcome === 'SUCCESS' && <Field label="رقم المرجع عند المزود"><input dir="ltr" value={providerRef} onChange={(e) => setProviderRef(e.target.value)} /></Field>}
@@ -341,7 +361,7 @@ function ResolvePanel({ t, onDone }: { t: TxDetail; onDone: () => void }) {
           <textarea required minLength={5} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <ErrorBox error={error} />
-        <button className="btn primary lg wide" disabled={busy}>{outcome === 'SUCCESS' ? 'تأكيد: نجحت عند المزود' : 'تأكيد: رجّع الفلوس للوكيل'}</button>
+        <button className="btn primary lg wide" disabled={busy}>{outcome === 'SUCCESS' ? 'تأكيد: نجحت عند المزود' : 'تأكيد: رجّع الفلوس للتاجر'}</button>
         <p className="muted small" style={{ marginBottom: 0 }}>القرار نهائي وبيتسجّل في سجل التدقيق باسمك ومعاه السبب.</p>
       </form>
     </section>

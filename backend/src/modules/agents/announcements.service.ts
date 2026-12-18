@@ -13,7 +13,7 @@ export interface AnnouncementInput {
   audience: AnnouncementAudience;
   tierId?: number | null;
   governorate?: string | null;
-  /** أكواد الوكلاء (8 أرقام) لما الجمهور = وكلاء بعينهم */
+  /** أكواد التجار (8 أرقام) لما الجمهور = تجار بعينهم */
   agentCodes?: string[];
   startsAt?: Date | null;
   endsAt?: Date | null;
@@ -31,8 +31,8 @@ export interface AnnouncementPatch {
 const MAX_TARGETED_AGENTS = 500;
 
 /**
- * رسائل وإعلانات بتظهر في تطبيق الوكيل: صيانة، عروض، تنبيهات أمنية...
- * الجمهور: الكل / شريحة عمولة / محافظة / وكلاء بأكوادهم. وكل قراية بتتسجل.
+ * رسائل وإعلانات بتظهر في تطبيق التاجر: صيانة، عروض، تنبيهات أمنية...
+ * الجمهور: الكل / شريحة عمولة / محافظة / تجار بأكوادهم. وكل قراية بتتسجل.
  */
 @Injectable()
 export class AnnouncementsService {
@@ -60,7 +60,7 @@ export class AnnouncementsService {
         .orderBy('n.id', 'desc').limit(q.pageSize).offset((q.page - 1) * q.pageSize).execute(),
       query.select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirstOrThrow(),
     ]);
-    // عدد الوكلاء اللي الإعلان بيوصلهم (للمقارنة مع عدد اللي قروه)
+    // عدد التجار اللي الإعلان بيوصلهم (للمقارنة مع عدد اللي قروه)
     const audienceSize = await this.audienceSizes(rows);
     return {
       items: rows.map((r) => ({
@@ -101,19 +101,19 @@ export class AnnouncementsService {
   private validate(i: AnnouncementInput) {
     if (i.audience === 'TIER' && !i.tierId) throw Errors.badRequest('TIER_REQUIRED', 'اختار الشريحة');
     if (i.audience === 'GOVERNORATE' && !i.governorate?.trim()) throw Errors.badRequest('GOVERNORATE_REQUIRED', 'اختار المحافظة');
-    if (i.audience === 'AGENTS' && !i.agentCodes?.length) throw Errors.badRequest('AGENTS_REQUIRED', 'اكتب كود وكيل واحد على الأقل');
+    if (i.audience === 'AGENTS' && !i.agentCodes?.length) throw Errors.badRequest('AGENTS_REQUIRED', 'اكتب كود تاجر واحد على الأقل');
     if (i.startsAt && i.endsAt && i.endsAt <= i.startsAt) throw Errors.badRequest('INVALID_RANGE', 'تاريخ النهاية لازم يكون بعد البداية');
     if (i.endsAt && i.endsAt <= new Date()) throw Errors.badRequest('INVALID_RANGE', 'تاريخ النهاية لازم يكون في المستقبل');
   }
 
   private async resolveAgents(trx: Trx, codes: string[]) {
     const unique = [...new Set(codes.map((c) => c.trim()).filter(Boolean))];
-    if (unique.length > MAX_TARGETED_AGENTS) throw Errors.badRequest('TOO_MANY_AGENTS', `أقصى عدد ${MAX_TARGETED_AGENTS} وكيل في الإعلان الواحد`);
+    if (unique.length > MAX_TARGETED_AGENTS) throw Errors.badRequest('TOO_MANY_AGENTS', `أقصى عدد ${MAX_TARGETED_AGENTS} تاجر في الإعلان الواحد`);
     const bad = unique.filter((c) => !/^[0-9]{8}$/.test(c));
     if (bad.length) throw Errors.badRequest('INVALID_AGENT_CODES', 'أكواد غير صحيحة', { codes: bad.slice(0, 20) });
     const rows = await trx.selectFrom('agents').select(['id', 'code']).where('code', 'in', unique).execute();
     const missing = unique.filter((c) => !rows.some((r) => r.code === c));
-    if (missing.length) throw Errors.badRequest('UNKNOWN_AGENT_CODES', 'أكواد وكلاء مش موجودة', { codes: missing.slice(0, 20) });
+    if (missing.length) throw Errors.badRequest('UNKNOWN_AGENT_CODES', 'أكواد تجار مش موجودة', { codes: missing.slice(0, 20) });
     return rows.map((r) => r.id);
   }
 
@@ -163,8 +163,8 @@ export class AnnouncementsService {
     });
   }
 
-  // ================================================================ تطبيق الوكيل
-  /** الإعلانات الشغالة دلوقتي اللي تخص الوكيل ده، الأحدث الأول */
+  // ================================================================ تطبيق التاجر
+  /** الإعلانات الشغالة دلوقتي اللي تخص التاجر ده، الأحدث الأول */
   async forAgent(agentId: number) {
     const now = new Date();
     const a = await this.database.db.selectFrom('agents').select(['tier_id', 'governorate']).where('id', '=', agentId).executeTakeFirstOrThrow();

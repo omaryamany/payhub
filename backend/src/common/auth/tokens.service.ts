@@ -16,7 +16,7 @@ export interface MfaClaims { typ: 'mfa' | 'mfa_setup'; sub: string }
 const ISS = 'payhub';
 
 /**
- * - Access token قصير العمر (دقايق) — JWT HS256 بمفتاح منفصل للإدارة وللوكلاء.
+ * - Access token قصير العمر (دقايق) — JWT HS256 بمفتاح منفصل للإدارة وللتجار.
  * - Refresh token عشوائي، بيتخزن منه SHA-256 بس، وبيتغير مع كل استخدام (rotation).
  *   لو توكن قديم اتستخدم تاني = غالبًا اتسرق → بنلغي كل الجلسات من نفس العيلة.
  */

@@ -11,7 +11,7 @@ export function cairoOffsetSql(now = new Date()): string {
   return `${sign}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
 }
 
-/** بداية اليوم بتوقيت القاهرة (بالـ UTC) — الحدود اليومية للوكلاء بتتحسب بيوم القاهرة */
+/** بداية اليوم بتوقيت القاهرة (بالـ UTC) — الحدود اليومية للتجار بتتحسب بيوم القاهرة */
 export function cairoDayStartUtc(now = new Date()): Date {
   const { year, month, day, offsetMin } = cairoParts(now);
   return new Date(Date.UTC(year, month - 1, day) - offsetMin * 60_000);

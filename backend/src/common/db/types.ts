@@ -492,7 +492,7 @@ export interface AuditLogsTable {
   created_at: Ts;
 }
 
-// ------------------------------------------------------------------ 006: التحكم في الوكلاء + صحة المزودين
+// ------------------------------------------------------------------ 006: التحكم في التجار + صحة المزودين
 export interface AgentServiceOverridesTable {
   agent_id: number; service_id: number; is_blocked: Bool; agent_bp: number | null; agent_fixed: number | null;
   note: string | null; updated_by: number; updated_at: Generated<Date>;
@@ -500,8 +500,14 @@ export interface AgentServiceOverridesTable {
 export type DocumentKind = 'NATIONAL_ID_FRONT' | 'NATIONAL_ID_BACK' | 'COMMERCIAL_REGISTER' | 'TAX_CARD' | 'SHOP_PHOTO' | 'CONTRACT' | 'OTHER';
 export interface AgentDocumentsTable {
   id: Generated<number>; agent_id: number; kind: DocumentKind; file_name: string; mime: string; size_bytes: number;
-  sha256: Buffer; content_enc: Buffer; uploaded_by: number; created_at: Generated<Date>;
+  sha256: Buffer; content_enc: Buffer;
+  /** null = التاجر رفعه بنفسه من التطبيق (وقت التسجيل) */
+  uploaded_by: number | null; created_at: Generated<Date>;
   deleted_at: TsNull; deleted_by: number | null; delete_reason: string | null;
+}
+/** 012: إيصال الإيداع/التحويل المرفق مع طلب شحن المحفظة (مشفر) */
+export interface WalletTopupReceiptsTable {
+  topup_id: number; file_name: string; mime: string; size_bytes: number; sha256: Buffer; content_enc: Buffer; created_at: Generated<Date>;
 }
 export interface AgentCreditChangesTable {
   id: Generated<number>; agent_id: number; old_limit: number; new_limit: number; reason: string;
@@ -598,6 +604,7 @@ export interface DB {
   transactions: TransactionsTable;
   transaction_events: TransactionEventsTable;
   wallet_topups: WalletTopupsTable;
+  wallet_topup_receipts: WalletTopupReceiptsTable;
   provider_fundings: ProviderFundingsTable;
   wallet_adjustments: WalletAdjustmentsTable;
   audit_logs: AuditLogsTable;

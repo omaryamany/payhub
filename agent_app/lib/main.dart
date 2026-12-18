@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:screen_protector/screen_protector.dart';
 
+import 'core/announcements_store.dart';
 import 'core/catalog_store.dart';
 import 'core/favorites_store.dart';
 import 'core/session.dart';
@@ -16,6 +17,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('ar');
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent));
   // منع لقطات الشاشة وتسجيلها، وإخفاء المحتوى في قائمة التطبيقات الأخيرة
   try {
     await ScreenProtector.preventScreenshotOn();
@@ -79,6 +81,7 @@ class _PayHubAgentAppState extends State<PayHubAgentApp> with WidgetsBindingObse
               _nav.currentState?.popUntil((r) => r.isFirst);
               CatalogStore.instance.clear();
               FavoritesStore.instance.clear();
+              AnnouncementsStore.instance.clear();
             }
           });
           return switch (stage) {

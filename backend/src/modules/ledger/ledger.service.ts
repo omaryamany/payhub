@@ -33,7 +33,7 @@ export const providerFloatCode = (providerId: number) => `PROVIDER_FLOAT:${provi
  * دفتر حسابات بالقيد المزدوج:
  *  - مجموع المدين = مجموع الدائن في كل قيد (وإلا يترفض)
  *  - الحسابات بتتقفل بـ SELECT ... FOR UPDATE بترتيب ثابت (id) لمنع الـ deadlock
- *  - الرصيد ما ينزلش تحت الصفر للحسابات الممنوعة — أو تحت حد الآجل لو الوكيل ليه آجل (هنا + CHECK في الداتابيز)
+ *  - الرصيد ما ينزلش تحت الصفر للحسابات الممنوعة — أو تحت حد الآجل لو التاجر ليه آجل (هنا + CHECK في الداتابيز)
  *  - (نوع القيد + المرجع) unique → نفس العملية ما تتقيدش مرتين أبدًا
  *  - لازم تتنادى جوه transaction
  */
@@ -114,7 +114,7 @@ export class LedgerService {
     await trx
       .insertInto('ledger_accounts')
       .values({
-        code: agentWalletCode(agentId), name: `محفظة وكيل - ${shopName}`.slice(0, 150), type: 'LIABILITY',
+        code: agentWalletCode(agentId), name: `محفظة تاجر - ${shopName}`.slice(0, 150), type: 'LIABILITY',
         normal_side: 'C', owner_type: 'AGENT', owner_id: agentId, allow_negative: false,
       })
       .execute();

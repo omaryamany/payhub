@@ -254,6 +254,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--i
 .req-who strong { font-size: 1.02rem; }
 .req-meta { flex: 1 1 170px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .req-meta small, .req-amt small { color: var(--text-2); font-size: .78rem; }
+.req-meta .receipt-btn { align-self: flex-start; margin-top: 4px; }
 .req-amt { flex: 0 1 150px; display: flex; flex-direction: column; gap: 2px; }
 .req-amt strong { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
 .req-actions { display: flex; gap: 8px; flex: 0 0 auto; align-items: center; }
@@ -417,7 +418,7 @@ aside .card h2 { margin-top: 0; font-size: 1.05rem; }
 @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
-/* ===================================================================== تحكم الوكلاء والمزودين */
+/* ===================================================================== تحكم التجار والمزودين */
 .svc-group + .svc-group { margin-top: 14px; }
 .svc-group-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0 4px; border-bottom: 1px solid var(--line); }
 .row-off td { color: var(--text-2); }

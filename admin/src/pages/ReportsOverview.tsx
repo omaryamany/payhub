@@ -69,9 +69,9 @@ export function ReportsOverview({ from, to }: { from: string; to: string }) {
               items={foldOther(data.byCategory).map((r) => ({ key: r.key, label: r.label, value: r.amount, sub: `• ${count(r.success)} عملية` }))} />
           )}
         </Card>
-        <Card title="أكتر 10 وكلاء مبيعًا">
+        <Card title="أكتر 10 تجار مبيعًا">
           {data.topAgents.length === 0 ? <Empty>لا توجد عمليات</Empty> : (
-            <HBars ariaLabel="أكتر الوكلاء مبيعًا" format={money}
+            <HBars ariaLabel="أكتر التجار مبيعًا" format={money}
               items={data.topAgents.map((r) => ({ key: r.key, label: <>{r.label} <small className="muted mono">{r.key}</small></>, value: r.amount, sub: `• ${count(r.success)}` }))} />
           )}
         </Card>
@@ -82,17 +82,17 @@ export function ReportsOverview({ from, to }: { from: string; to: string }) {
       </Card>
 
       <div className="tiles">
-        <div className="tile"><span className="muted small">الوكلاء المفعّلين</span><strong className="tile-value">{count(active)}</strong>
+        <div className="tile"><span className="muted small">التجار المفعّلين</span><strong className="tile-value">{count(active)}</strong>
           <small className="muted">من {count(data.agents.total)} • {Object.entries(data.agents.byStatus).filter(([s]) => s !== 'ACTIVE').map(([s, n]) => `${statusLabel(s)} ${count(n)}`).join(' • ')}</small></div>
         <div className="tile"><span className="muted small">باعوا في الفترة</span><strong className="tile-value">{count(data.agents.activeInPeriod)}</strong>
-          <small className="muted">وكيل باع عملية ناجحة واحدة على الأقل{data.agents.total ? ` • من ${count(data.agents.total)} وكيل` : ''}</small></div>
-        <div className="tile"><span className="muted small">وكلاء جداد في الفترة</span><strong className="tile-value">{count(data.agents.newInPeriod)}</strong></div>
+          <small className="muted">تاجر باع عملية ناجحة واحدة على الأقل{data.agents.total ? ` • من ${count(data.agents.total)} تاجر` : ''}</small></div>
+        <div className="tile"><span className="muted small">تجار جداد في الفترة</span><strong className="tile-value">{count(data.agents.newInPeriod)}</strong></div>
       </div>
 
-      <Card title="وكلاء مفعّلين ما باعوش في الفترة" actions={<small className="muted">أول 50 — الأقرب توقفًا الأول</small>}>
-        {data.agents.inactive.length === 0 ? <Empty>كل الوكلاء المفعّلين باعوا في الفترة دي 👌</Empty> : (
+      <Card title="تجار مفعّلين ما باعوش في الفترة" actions={<small className="muted">أول 50 — الأقرب توقفًا الأول</small>}>
+        {data.agents.inactive.length === 0 ? <Empty>كل التجار المفعّلين باعوا في الفترة دي 👌</Empty> : (
           <table className="table compact">
-            <thead><tr><th>الوكيل</th><th>المحافظة</th><th>آخر عملية ناجحة</th><th>الرصيد</th></tr></thead>
+            <thead><tr><th>التاجر</th><th>المحافظة</th><th>آخر عملية ناجحة</th><th>الرصيد</th></tr></thead>
             <tbody>
               {data.agents.inactive.map((a) => (
                 <tr key={a.id}>

@@ -62,7 +62,7 @@ export function DashboardPage() {
               <strong>{money(data.today.successVolume)}</strong>
               <small className="tile-accent">{count(data.today.successCount)} عملية النهارده</small>
             </div>
-            <Tile label="صافي ربح الشركة" value={money(data.today.netMargin)} sub="عمولة المزود − عمولة الوكيل" />
+            <Tile label="صافي ربح الشركة" value={money(data.today.netMargin)} sub="عمولة المزود − عمولة التاجر" />
             <Tile
               label="نسبة النجاح"
               value={data.today.successRate === null ? '—' : `${(data.today.successRate * 100).toFixed(1)}%`}
@@ -81,7 +81,7 @@ export function DashboardPage() {
               {recent.data && recent.data.items.length === 0 && <div className="empty">لسه مفيش عمليات</div>}
               {recent.data && recent.data.items.length > 0 && (
                 <table className="table nowrap">
-                  <thead><tr><th>المرجع</th><th>الوقت</th><th>الوكيل</th><th>الخدمة</th><th>رقم العميل</th><th className="end">المبلغ</th><th>الحالة</th></tr></thead>
+                  <thead><tr><th>المرجع</th><th>الوقت</th><th>التاجر</th><th>الخدمة</th><th>رقم العميل</th><th className="end">المبلغ</th><th>الحالة</th></tr></thead>
                   <tbody>
                     {recent.data.items.slice(0, 6).map((t) => (
                       <tr key={t.id} className={t.status === 'MANUAL_REVIEW' ? 'flagged' : ''}>
@@ -120,11 +120,11 @@ function TodoSection({ data, can }: { data: Summary; can: (p: string) => boolean
   const all: { show: boolean; n: number; title: string; sub: string; to: string; icon: IconName; tone: 'bad' | 'warn' }[] = [
     {
       show: can('transactions.view'), n: data.today.manualReviewCount, title: 'عمليات محتاجة حل يدوي',
-      sub: 'المزود ما ردش — فلوس الوكيل محجوزة لحد ما تحسمها', to: '/transactions?status=MANUAL_REVIEW', icon: 'flag', tone: 'bad',
+      sub: 'المزود ما ردش — فلوس التاجر محجوزة لحد ما تحسمها', to: '/transactions?status=MANUAL_REVIEW', icon: 'flag', tone: 'bad',
     },
     {
       show: can('disputes.view'), n: data.queues.disputes, title: 'شكاوى مفتوحة',
-      sub: 'وكلاء مستنيين رد على عمليات اشتكوا منها', to: '/disputes', icon: 'ticket', tone: 'bad',
+      sub: 'تجار مستنيين رد على عمليات اشتكوا منها', to: '/disputes', icon: 'ticket', tone: 'bad',
     },
     {
       show: can('topups.view'), n: data.pendingTopups.count, title: 'طلبات شحن محافظ',
@@ -151,8 +151,8 @@ function TodoSection({ data, can }: { data: Summary; can: (p: string) => boolean
       sub: 'عمليات اتمنعت أو اتعلم عليها للمراجعة', to: '/risk', icon: 'radar', tone: 'warn',
     },
     {
-      show: can('agents.view'), n: data.agents.PENDING_KYC ?? 0, title: 'وكلاء مستنيين مراجعة',
-      sub: 'بيانات وكلاء جداد لسه ما اتراجعتش', to: '/agents?status=PENDING_KYC', icon: 'store', tone: 'warn',
+      show: can('agents.view'), n: data.agents.PENDING_KYC ?? 0, title: 'تجار مستنيين مراجعة',
+      sub: 'بيانات تجار جداد لسه ما اتراجعتش', to: '/agents?status=PENDING_KYC', icon: 'store', tone: 'warn',
     },
   ];
   const cards = all.filter((c) => c.show);

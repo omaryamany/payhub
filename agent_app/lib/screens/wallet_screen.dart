@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../core/models.dart';
 import '../core/session.dart';
 import '../theme.dart';
+import 'image_pick.dart';
 import 'widgets.dart';
 
 Future<void> showTopupSheet(BuildContext context) =>
@@ -86,7 +87,7 @@ class _WalletTabState extends State<WalletTab> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('المحفظة')),
+      appBar: const PageHeading(icon: Icons.account_balance_wallet_rounded, title: 'المحفظة', subtitle: 'الرصيد وطلبات الشحن وكشف الحساب', color: Color(0xFF067647)),
       body: RefreshIndicator(
         onRefresh: _reload,
         child: NotificationListener<ScrollNotification>(
@@ -200,7 +201,13 @@ class _TopupRow extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${t.methodLabel} • ${t.ref}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+            Row(children: [
+              Flexible(child: Text('${t.methodLabel} • ${t.ref}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+              if (t.hasReceipt) ...[
+                const SizedBox(width: 6),
+                const Tooltip(message: 'الإيصال مرفق', child: Icon(Icons.attach_file_rounded, size: 16, color: AppColors.text2)),
+              ],
+            ]),
             Text(t.status == 'REJECTED' && (t.note ?? '').isNotEmpty ? 'السبب: ${t.note}' : dateText(t.createdAt),
                 maxLines: 2, style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
           ]),
@@ -282,6 +289,20 @@ class _TopupSheetState extends State<_TopupSheet> {
   final _ref = TextEditingController();
   String _method = 'INSTAPAY';
   bool _busy = false;
+  PickedImage? _receipt;
+  bool _tried = false;
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _ref.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickReceipt() async {
+    final img = await pickImage(context, title: 'صورة إيصال الإيداع');
+    if (img != null && mounted) setState(() => _receipt = img);
+  }
 
   static const _methods = [
     ('INSTAPAY', 'InstaPay', Icons.bolt_rounded),
@@ -290,13 +311,17 @@ class _TopupSheetState extends State<_TopupSheet> {
   ];
 
   Future<void> _submit() async {
-    if (!_form.currentState!.validate()) return;
+    setState(() => _tried = true);
+    final ok = _form.currentState!.validate();
+    if (!ok) return;
+    if (_receipt == null) return showErrorText(context, 'ارفق صورة إيصال الإيداع أو التحويل');
     setState(() => _busy = true);
     try {
       await Session.instance.api.postSigned('/agent/v1/topup-requests', {
         'amount': toPiasters(_amount.text),
         'method': _method,
         'externalRef': _ref.text.trim(),
+        'receipt': {'contentBase64': _receipt!.base64, 'fileName': _receipt!.name},
       });
       if (!mounted) return;
       Navigator.pop(context);
@@ -319,7 +344,7 @@ class _TopupSheetState extends State<_TopupSheet> {
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const Text('طلب شحن رصيد', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
-            const Text('حوّل المبلغ لحساب الشركة الأول، وبعدين اكتب رقم مرجع التحويل اللي ظهرلك.', style: TextStyle(color: AppColors.text2)),
+            const Text('حوّل أو أودع المبلغ في حساب الشركة الأول، وبعدين اكتب رقم المرجع وارفق صورة الإيصال.', style: TextStyle(color: AppColors.text2, height: 1.5)),
             const SizedBox(height: 16),
             Row(children: [
               for (final (value, label, icon) in _methods)
@@ -352,6 +377,28 @@ class _TopupSheetState extends State<_TopupSheet> {
               decoration: const InputDecoration(labelText: 'رقم مرجع التحويل', prefixIcon: Icon(Icons.tag_rounded)),
               validator: (v) => (v ?? '').trim().length < 3 ? 'اكتب رقم المرجع' : null,
             ),
+            const SizedBox(height: 14),
+            Row(children: [
+              const Icon(Icons.receipt_rounded, size: 18, color: AppColors.text2),
+              const SizedBox(width: 6),
+              const Expanded(child: Text('صورة إيصال الإيداع / التحويل', style: TextStyle(fontWeight: FontWeight.w700))),
+              if (_receipt != null) Text(_receipt!.sizeLabel, style: const TextStyle(fontSize: 12, color: AppColors.text2)),
+            ]),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 150,
+              child: ImageSlot(
+                label: 'إيصال الإيداع',
+                hint: 'صوّر الإيصال أو اختار سكرين شوت التحويل',
+                icon: Icons.receipt_long_rounded,
+                image: _receipt,
+                error: _tried && _receipt == null,
+                onPick: _busy ? null : _pickReceipt,
+                onClear: _busy ? null : () => setState(() => _receipt = null),
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text('الإيصال بيتشفر وبيشوفه موظف الحسابات بس عشان يطابق التحويل.', style: TextStyle(fontSize: 12, color: AppColors.text2)),
             const SizedBox(height: 20),
             LoadingButton(label: 'إرسال الطلب', busy: _busy, onPressed: _submit),
           ]),

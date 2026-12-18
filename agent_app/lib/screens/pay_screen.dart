@@ -12,7 +12,7 @@ import '../theme.dart';
 import 'favorites_screen.dart';
 import 'widgets.dart';
 
-/// تنفيذ خدمة: رقم العميل → (استعلام لو فاتورة) → المبلغ → مراجعة → PIN → إيصال
+/// تنفيذ خدمة: رقم العميل ← (استعلام لو فاتورة) ← المبلغ ← مراجعة وتأكيد ← إيصال
 class PayScreen extends StatefulWidget {
   const PayScreen({super.key, required this.service, this.account});
   final ServiceItem service;
@@ -110,10 +110,10 @@ class _PayScreenState extends State<PayScreen> {
       if (s.hasProducts) showErrorText(context, 'اختار الفئة الأول');
       return;
     }
-    final total = amount + s.fee;
+    final total = amount + s.feeFor(amount);
     final me = Session.instance.me;
-    if (me != null && total > me.balance) {
-      return showErrorText(context, 'رصيد المحفظة مش كفاية — محتاج ${money(total)} ورصيدك ${money(me.balance)}');
+    if (me != null && total > me.available) {
+      return showErrorText(context, 'رصيد المحفظة مش كفاية — محتاج ${money(total)} والمتاح ${money(me.available)}');
     }
     if (me != null && amount > me.perTxnLimit) {
       return showErrorText(context, 'المبلغ أكبر من حد العملية الواحدة (${money(me.perTxnLimit)})');
@@ -129,12 +129,10 @@ class _PayScreenState extends State<PayScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    final pin = await askPin(context, title: 'أدخل الرقم السري', subtitle: 'لتأكيد دفع ${money(total)}');
-    if (pin == null || !mounted) return;
-    await _pay(amount, pin);
+    await _pay(amount);
   }
 
-  Future<void> _pay(int amount, String pin) async {
+  Future<void> _pay(int amount) async {
     _idempotencyKey ??= const Uuid().v4();
     setState(() => _busy = true);
     _showProcessing();
@@ -144,7 +142,6 @@ class _PayScreenState extends State<PayScreen> {
         'billingAccount': _account.text.trim(),
         'amount': amount,
         if (_product != null) 'productCode': _product!.code,
-        'pin': pin,
         if (_inquiry != null) 'inquiryToken': _inquiry!['inquiryToken'],
       };
       Map<String, dynamic> r;
@@ -340,9 +337,9 @@ class _PayScreenState extends State<PayScreen> {
             Panel(
               child: Column(children: [
                 KV('المبلغ', money(amount)),
-                if (s.fee > 0) KV('رسوم الخدمة', money(s.fee)),
+                for (final f in s.feeLinesFor(amount)) KV(f.name, money(f.amount)),
                 const DashedDivider(),
-                KV('تحصّل من العميل', money(amount + s.fee), bold: true),
+                KV('تحصّل من العميل', money(amount + s.feeFor(amount)), bold: true),
                 KV('عمولتك', '+ ${money(s.commissionFor(amount))}', color: goodColor),
               ]),
             ),
@@ -452,7 +449,8 @@ class _ConfirmSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = amount + service.fee;
+    final fees = service.feeLinesFor(amount);
+    final total = amount + service.feeFor(amount);
     final me = Session.instance.me;
     return SafeArea(
       child: Padding(
@@ -477,13 +475,13 @@ class _ConfirmSheet extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           KV('المبلغ', money(amount)),
-          if (service.fee > 0) KV('رسوم الخدمة', money(service.fee)),
+          for (final f in fees) KV(f.name, money(f.amount)),
           KV('عمولتك', '+ ${money(service.commissionFor(amount))}', color: goodColor),
           const DashedDivider(),
           KV('الإجمالي (يتخصم من محفظتك)', money(total), bold: true),
           if (me != null) KV('رصيدك بعد العملية', money(me.balance - total + service.commissionFor(amount))),
           const SizedBox(height: 16),
-          FilledButton.icon(onPressed: () => Navigator.pop(context, true), icon: const Icon(Icons.lock_rounded, size: 19), label: const Text('تأكيد ودفع')),
+          FilledButton.icon(onPressed: () => Navigator.pop(context, true), icon: const Icon(Icons.check_circle_rounded, size: 20), label: Text('تأكيد ودفع ${money(total)}')),
           const SizedBox(height: 8),
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('رجوع وتعديل')),
         ]),
@@ -504,11 +502,11 @@ class ReceiptScreen extends StatelessWidget {
     final status = switch (tx.status) { 'SUCCESS' => 'ناجحة ✅', 'FAILED' => 'فاشلة ❌', _ => 'قيد التأكيد ⏳' };
     return [
       'إيصال PayHub',
-      if (tx.shopName != null) 'الوكيل: ${tx.shopName}',
+      if (tx.shopName != null) 'التاجر: ${tx.shopName}',
       'الخدمة: ${tx.serviceName}',
       'رقم العميل: ${tx.account}',
       'المبلغ: ${money(tx.amount)}',
-      if (tx.fee > 0) 'الرسوم: ${money(tx.fee)}',
+      for (final f in tx.feeLines) '${f.name}: ${money(f.amount)}',
       'الإجمالي: ${money(tx.total)}',
       'الحالة: $status',
       'رقم العملية: ${tx.ref}',
@@ -588,7 +586,7 @@ class ReceiptScreen extends StatelessWidget {
             KV('رقم العميل', tx.account, ltr: true),
             if (tx.productName != null) KV('الفئة', tx.productName!),
             KV('المبلغ', money(tx.amount)),
-            if (tx.fee > 0) KV('الرسوم', money(tx.fee)),
+            for (final f in tx.feeLines) KV(f.name, money(f.amount)),
             KV('الإجمالي', money(tx.total), bold: true),
             if (tx.status == 'SUCCESS' && tx.commission > 0) KV('عمولتك', '+ ${money(tx.commission)}', color: goodColor),
             const DashedDivider(),

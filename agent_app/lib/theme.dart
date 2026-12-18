@@ -1,23 +1,35 @@
 import 'package:flutter/material.dart';
 
-/// هوية التطبيق: ألوان، خط Cairo، وأشكال موحدة
+/// هوية التطبيق: ألوان، خط IBM Plex Sans Arabic، وأشكال موحدة
+///
+/// الألوان متظبطة على تباين واضح: النص الأساسي تقريبًا أسود، والثانوي رمادي غامق
+/// (مش فاتح) عشان يتقري جنب الأيقونات الملونة وعلى الخلفية الفاتحة.
 class AppColors {
-  static const brand = Color(0xFF1757AC);
-  static const brandDark = Color(0xFF0B1F3A);
-  static const bg = Color(0xFFF4F6FA);
+  static const brand = Color(0xFF1650A8);
+  static const brandDark = Color(0xFF0A1F44);
+  static const brandDeep = Color(0xFF0D2B5E);
+  static const accent = Color(0xFFFFC53D); // رقم الرصيد في الهيدر (أصفر واضح على الأزرق)
+  static const bg = Color(0xFFF2F5FA);
   static const surface = Colors.white;
-  static const text = Color(0xFF14171F);
-  static const text2 = Color(0xFF667085);
-  static const border = Color(0xFFE6E8EE);
-  static const good = Color(0xFF0A7D3E);
-  static const bad = Color(0xFFC62F30);
-  static const warn = Color(0xFF9A6200);
+  static const surface2 = Color(0xFFF7F9FC);
+  static const text = Color(0xFF0F172A);
+  static const text2 = Color(0xFF475467);
+  static const text3 = Color(0xFF667085);
+  static const border = Color(0xFFE3E8EF);
+  static const good = Color(0xFF067647);
+  static const bad = Color(0xFFC01F2F);
+  static const warn = Color(0xFF93500B);
 }
 
 class AppSpace {
   static const page = EdgeInsets.symmetric(horizontal: 16);
-  static const radius = 16.0;
+  static const radius = 18.0;
 }
+
+const appFont = 'Plex';
+
+/// أرقام بعرض ثابت: المبالغ ما "تترعش" وهي بتتغير، والأعمدة تتظبط تحت بعض
+const tabular = [FontFeature.tabularFigures()];
 
 ThemeData buildTheme() {
   final scheme = ColorScheme.fromSeed(
@@ -25,19 +37,21 @@ ThemeData buildTheme() {
     primary: AppColors.brand,
     surface: AppColors.surface,
     error: AppColors.bad,
+    onSurface: AppColors.text,
+    onSurfaceVariant: AppColors.text2,
   );
-  final base = ThemeData(useMaterial3: true, colorScheme: scheme, fontFamily: 'Cairo');
+  final base = ThemeData(useMaterial3: true, colorScheme: scheme, fontFamily: appFont);
   final radius = BorderRadius.circular(14);
   return base.copyWith(
     scaffoldBackgroundColor: AppColors.bg,
-    textTheme: base.textTheme.apply(bodyColor: AppColors.text, displayColor: AppColors.text),
+    textTheme: base.textTheme.apply(bodyColor: AppColors.text, displayColor: AppColors.text, fontFamily: appFont),
     appBarTheme: const AppBarTheme(
       backgroundColor: AppColors.bg,
       foregroundColor: AppColors.text,
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: true,
-      titleTextStyle: TextStyle(fontFamily: 'Cairo', fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.text),
+      titleTextStyle: TextStyle(fontFamily: appFont, fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.text),
     ),
     cardTheme: CardThemeData(
       color: AppColors.surface,
@@ -48,16 +62,27 @@ ThemeData buildTheme() {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size.fromHeight(52),
+        backgroundColor: AppColors.brand,
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: AppColors.border,
+        disabledForegroundColor: AppColors.text3,
         shape: RoundedRectangleBorder(borderRadius: radius),
-        textStyle: const TextStyle(fontFamily: 'Cairo', fontSize: 16, fontWeight: FontWeight.w700),
+        textStyle: const TextStyle(fontFamily: appFont, fontSize: 16, fontWeight: FontWeight.w700),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size.fromHeight(48),
+        foregroundColor: AppColors.text,
         shape: RoundedRectangleBorder(borderRadius: radius),
         side: const BorderSide(color: AppColors.border),
-        textStyle: const TextStyle(fontFamily: 'Cairo', fontSize: 15, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontFamily: appFont, fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: AppColors.brand,
+        textStyle: const TextStyle(fontFamily: appFont, fontSize: 14.5, fontWeight: FontWeight.w600),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -69,30 +94,32 @@ ThemeData buildTheme() {
       focusedBorder: OutlineInputBorder(borderRadius: radius, borderSide: const BorderSide(color: AppColors.brand, width: 1.6)),
       errorBorder: OutlineInputBorder(borderRadius: radius, borderSide: const BorderSide(color: AppColors.bad)),
       labelStyle: const TextStyle(color: AppColors.text2),
-    ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: AppColors.surface,
-      indicatorColor: AppColors.brand.withValues(alpha: .12),
-      elevation: 0,
-      height: 68,
-      labelTextStyle: WidgetStateProperty.resolveWith((s) => TextStyle(
-            fontFamily: 'Cairo', fontSize: 12,
-            fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
-            color: s.contains(WidgetState.selected) ? AppColors.brand : AppColors.text2,
-          )),
-      iconTheme: WidgetStateProperty.resolveWith((s) => IconThemeData(color: s.contains(WidgetState.selected) ? AppColors.brand : AppColors.text2)),
+      hintStyle: const TextStyle(color: AppColors.text3),
+      prefixIconColor: AppColors.text2,
+      helperStyle: const TextStyle(color: AppColors.text2),
     ),
     chipTheme: base.chipTheme.copyWith(
       side: const BorderSide(color: AppColors.border),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w600),
+      labelStyle: const TextStyle(fontFamily: appFont, fontWeight: FontWeight.w600, color: AppColors.text),
     ),
-    snackBarTheme: SnackBarThemeData(behavior: SnackBarBehavior.floating, shape: RoundedRectangleBorder(borderRadius: radius)),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: radius),
+      contentTextStyle: const TextStyle(fontFamily: appFont, fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+    ),
     bottomSheetTheme: const BottomSheetThemeData(
       backgroundColor: AppColors.surface,
       showDragHandle: true,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      titleTextStyle: const TextStyle(fontFamily: appFont, fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.text),
+      contentTextStyle: const TextStyle(fontFamily: appFont, fontSize: 14.5, height: 1.6, color: AppColors.text2),
+    ),
+    listTileTheme: const ListTileThemeData(iconColor: AppColors.text2, textColor: AppColors.text),
     dividerTheme: const DividerThemeData(color: AppColors.border, space: 1),
   );
 }
@@ -109,9 +136,9 @@ class ServiceLook {
     if (code.startsWith('ETISALAT')) return const ServiceLook(Color(0xFF0E8A4F), Icons.smartphone);
     if (code.startsWith('WE_INTERNET')) return const ServiceLook(Color(0xFF5B2C8F), Icons.wifi);
     if (code.startsWith('WE')) return const ServiceLook(Color(0xFF5B2C8F), Icons.smartphone);
-    if (code.contains('ELECTRIC')) return const ServiceLook(Color(0xFFE0A100), Icons.bolt);
+    if (code.contains('ELECTRIC')) return const ServiceLook(Color(0xFFB45309), Icons.bolt);
     if (code.contains('GAS')) return const ServiceLook(Color(0xFF2F6FE0), Icons.local_fire_department);
-    if (code.contains('WATER')) return const ServiceLook(Color(0xFF0E9BB5), Icons.water_drop);
+    if (code.contains('WATER')) return const ServiceLook(Color(0xFF0E7490), Icons.water_drop);
     final b = BrandLook.of(code);
     if (b != null) {
       final icon = switch (kind) { 'BILL' => Icons.receipt_long, 'VOUCHER' => Icons.style, _ => Icons.smartphone };
@@ -135,10 +162,10 @@ class CategoryLook {
         'phone' => const CategoryLook(Color(0xFF1757AC), Icons.send_to_mobile_rounded),
         'card' => const CategoryLook(Color(0xFFC2185B), Icons.style_rounded),
         'signal' => const CategoryLook(Color(0xFF6D28D9), Icons.signal_cellular_alt_rounded),
-        'coins' => const CategoryLook(Color(0xFFB7791F), Icons.toll_rounded),
+        'coins' => const CategoryLook(Color(0xFFA15C07), Icons.toll_rounded),
         'receipt' => const CategoryLook(Color(0xFF0F766E), Icons.receipt_long_rounded),
         'wifi' => const CategoryLook(Color(0xFF2563EB), Icons.wifi_rounded),
-        'bolt' => const CategoryLook(Color(0xFFD97706), Icons.bolt_rounded),
+        'bolt' => const CategoryLook(Color(0xFFC2410C), Icons.bolt_rounded),
         'wallet' => const CategoryLook(Color(0xFF059669), Icons.account_balance_wallet_rounded),
         'games' => const CategoryLook(Color(0xFF7C3AED), Icons.sports_esports_rounded),
         'school' => const CategoryLook(Color(0xFF0369A1), Icons.school_rounded),
@@ -169,7 +196,7 @@ class BrandLook {
     if (c.contains('SOUTH_CAIRO')) return const BrandLook(Color(0xFFB45309), 'جنوب');
     if (c.contains('ALEX_ELEC')) return const BrandLook(Color(0xFFCA8A04), 'إسكندرية');
     if (c.contains('GAS')) return const BrandLook(Color(0xFF2F6FE0), 'غاز');
-    if (c.contains('WATER')) return const BrandLook(Color(0xFF0E9BB5), 'مياه');
+    if (c.contains('WATER')) return const BrandLook(Color(0xFF0E7490), 'مياه');
     if (c.contains('PUBG')) return const BrandLook(Color(0xFFF2A900), 'PUBG', ink: Colors.black);
     if (c.contains('FREEFIRE')) return const BrandLook(Color(0xFFFF5722), 'FF');
     if (c.contains('PLAYSTATION')) return const BrandLook(Color(0xFF003791), 'PS');

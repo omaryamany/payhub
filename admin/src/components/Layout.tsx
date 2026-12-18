@@ -17,7 +17,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { to: '/', label: 'الرئيسية', perm: 'dashboard.view', icon: 'home' },
       { to: '/transactions', label: 'العمليات', perm: 'transactions.view', icon: 'list', countKey: 'review' },
       { to: '/disputes', label: 'الشكاوى', perm: 'disputes.view', icon: 'ticket', countKey: 'disputes' },
-      { to: '/agents', label: 'الوكلاء', perm: 'agents.view', icon: 'store', countKey: 'kyc' },
+      { to: '/agents', label: 'التجار', perm: 'agents.view', icon: 'store', countKey: 'kyc' },
       { to: '/topups', label: 'شحن المحافظ', perm: 'topups.view', icon: 'wallet', countKey: 'topups' },
       { to: '/providers', label: 'المزودين', perm: 'providers.view', icon: 'server', countKey: 'fundings' },
       { to: '/announcements', label: 'الإعلانات', perm: 'announcements.manage', icon: 'message' },

@@ -41,6 +41,8 @@ const TopupRequest = z.object({
   method: z.enum(['BANK_TRANSFER', 'INSTAPAY', 'CASH_DEPOSIT']),
   externalRef: z.string().trim().min(3).max(80),
   notes: z.string().max(255).optional(),
+  // صورة إيصال الإيداع/التحويل (base64 لحد 3 ميجا) — إجبارية من التطبيق (الخدمة بتتأكد)
+  receipt: z.object({ contentBase64: z.string().min(100).max(4_200_000), fileName: z.string().max(160).optional() }).strict().optional(),
 }).strict();
 
 @Controller('agent/v1')
@@ -211,7 +213,7 @@ export class AgentApiController {
   @Get('payments/:ref')
   async one(@Param('ref') ref: string, @CurrentAgent() agent: AgentPrincipal) {
     if (!/^TX[A-Z0-9]{14}$/.test(ref)) throw Errors.notFound('TRANSACTION');
-    // الوكيل يشوف عملياته هو بس
+    // التاجر يشوف عملياته هو بس
     const t = await this.database.db.selectFrom('transactions').select(['id']).where('public_ref', '=', ref).where('agent_id', '=', agent.id).executeTakeFirst();
     if (!t) throw Errors.notFound('TRANSACTION');
     return this.payments.view(t.id);
@@ -249,7 +251,7 @@ export class AgentApiController {
     return {
       items: r.items.map((i) => ({
         id: i.id, amount: i.amount, method: i.method, externalRef: i.external_ref, status: i.status,
-        note: i.decision_note, createdAt: i.created_at, decidedAt: i.decided_at,
+        note: i.decision_note, createdAt: i.created_at, decidedAt: i.decided_at, hasReceipt: i.has_receipt,
       })),
     };
   }

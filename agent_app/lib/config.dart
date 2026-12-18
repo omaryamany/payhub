@@ -12,7 +12,7 @@ class AppConfig {
   static List<String> get certPins =>
       _pins.isEmpty ? const [] : _pins.split(',').map((e) => e.trim().toLowerCase()).toList();
 
-  static const appVersion = '0.1.0';
+  static const appVersion = '0.2.0';
 
   /// نسخة عرض التصميم ببيانات وهمية جوه التطبيق (من غير سيرفر):
   ///   flutter run -d chrome --dart-define=DEMO=true

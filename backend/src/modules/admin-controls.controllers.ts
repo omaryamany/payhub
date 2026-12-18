@@ -68,7 +68,7 @@ const UpdateAnnouncement = z.object({
 }).strict().refine((o) => Object.values(o).some((v) => v !== undefined), { message: 'مفيش أي تعديل' });
 const AnnouncementsQuery = z.object({ state: z.enum(['LIVE', 'SCHEDULED', 'ENDED', 'OFF']).optional(), ...page }).strict();
 
-// ---------------------------------------------------------------- الوكلاء
+// ---------------------------------------------------------------- التجار
 @Controller('admin/agents')
 @AdminAuth()
 export class AdminAgentControlsController {

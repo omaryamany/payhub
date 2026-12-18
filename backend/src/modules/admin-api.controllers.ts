@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service';
@@ -52,6 +53,7 @@ const CreateTopup = z.object({
   agentId: z.number().int().positive(), amount: money,
   method: z.enum(['BANK_TRANSFER', 'INSTAPAY', 'CASH_DEPOSIT', 'COLLECTOR']),
   externalRef: z.string().trim().min(3).max(80), notes: z.string().max(255).optional(),
+  receipt: z.object({ contentBase64: z.string().min(100).max(4_200_000), fileName: z.string().max(160).optional() }).strict().optional(),
 }).strict();
 const DecisionBody = z.object({ note: z.string().max(255).optional() }).strict();
 
@@ -147,6 +149,20 @@ export class AdminTopupsController {
   @Post() @Perm('topups.request')
   create(@Body(new ZodPipe(CreateTopup)) b: z.infer<typeof CreateTopup>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
     return this.topups.request('ADMIN', a.id, b, m);
+  }
+
+  /** إيصال الإيداع اللي التاجر رفقه — بيتفتح جوه اللوحة وبيتسجل مين شافه */
+  @Get(':id/receipt') @Perm('topups.view')
+  async receipt(@Param('id', ParseIntPipe) id: number, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta, @Res() res: Response) {
+    const r = await this.topups.readReceipt(id, { type: 'ADMIN', id: a.id, meta: m });
+    const ext = r.mime === 'application/pdf' ? 'pdf' : r.mime.split('/')[1];
+    res.setHeader('Content-Type', r.mime);
+    res.setHeader('Content-Length', String(r.bytes.length));
+    res.setHeader('Content-Disposition', `inline; filename="receipt-${id}.${ext}"; filename*=UTF-8''${encodeURIComponent(r.fileName)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
+    res.end(r.bytes);
   }
 
   @Post(':id/approve') @HttpCode(200) @Perm('topups.approve')
@@ -273,7 +289,7 @@ export class AdminTransactionsController {
       ]).where('t.id', '=', id).executeTakeFirst();
     if (!t) throw Errors.notFound('TRANSACTION');
     const { receipt_enc, ...tx } = t;
-    // الموظف بيشوف بيانات الإيصال مخفية (آخر 4 أرقام بس) — الرقم السري الكامل للوكيل صاحب العملية بس
+    // الموظف بيشوف بيانات الإيصال مخفية (آخر 4 أرقام بس) — الرقم السري الكامل للتاجر صاحب العملية بس
     const receipt = this.payments.readReceipt(receipt_enc);
     const receiptMasked = receipt
       ? Object.fromEntries(Object.entries(receipt).map(([k, v]) => [k, v.length > 4 ? `${'•'.repeat(Math.min(v.length - 4, 10))}${v.slice(-4)}` : v]))
@@ -377,7 +393,7 @@ export class AdminUsersController {
   }
 }
 
-/** كشف حساب محفظة الوكيل (pagination بالـ cursor) */
+/** كشف حساب محفظة التاجر (pagination بالـ cursor) */
 export async function agentStatement(database: Database, agentId: number, beforeId?: number) {
   let q = database.db.selectFrom('journal_lines as l')
     .innerJoin('ledger_accounts as la', 'la.id', 'l.account_id')

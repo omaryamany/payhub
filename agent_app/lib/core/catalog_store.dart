@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'models.dart';
 import 'session.dart';
 
-/// كتالوج الخدمات المتاحة للوكيل — بيتحمل مرة ويتشارك بين الشاشات
+/// كتالوج الخدمات المتاحة للتاجر — بيتحمل مرة ويتشارك بين الشاشات
 class CatalogStore extends ChangeNotifier {
   CatalogStore._();
   static final instance = CatalogStore._();

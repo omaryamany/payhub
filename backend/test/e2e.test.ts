@@ -6,7 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { after, before, describe, test } from 'node:test';
 import { expect } from 'expect';
 import { authenticator } from 'otplib';
-import { createHash, generateKeyPairSync, randomInt, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomInt, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { createApp } from '../src/main';
 import { hashSecret } from '../src/common/auth/passwords';
 import { Database } from '../src/common/db/database';
@@ -48,6 +48,9 @@ async function apiText(path: string, token: string) {
   const bytes = Buffer.from(await res.arrayBuffer());
   return { status: res.status, text: bytes.toString('utf8'), type: res.headers.get('content-type') ?? '', disposition: res.headers.get('content-disposition') ?? '' };
 }
+
+/** صورة JPEG وهمية (أول بايتات JPEG + بيانات عشوائية) — كفاية لفحص النوع من المحتوى */
+const fakeJpeg = (n = 600) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(n)]);
 
 const cairoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
@@ -562,7 +565,7 @@ describe('PayHub end-to-end', () => {
     expect(await balance()).toBe(before - 2_500 + 50); // عمولة 2%
     voucherRef = r.body.ref;
 
-    // الرقم السري متخزن متشفر، والوكيل يقدر يرجع له تاني (إعادة طباعة)
+    // الرقم السري متخزن متشفر، والتاجر يقدر يرجع له تاني (إعادة طباعة)
     const row = await db.db.selectFrom('transactions').select(['id', 'receipt_enc', 'product_id']).where('public_ref', '=', r.body.ref).executeTakeFirstOrThrow();
     expect(row.receipt_enc!.toString('latin1')).not.toContain(r.body.receipt.pin);
     expect(row.product_id).toBe(p25.body.id);
@@ -649,7 +652,7 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'REFUND', note: 'رد قيمة الكارت', amount: 999_999 } })).body.error.code).toBe('INVALID_AMOUNT');
 
     const before = await balance();
-    const ref = await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'REFUND', note: 'رد قيمة الكارت للوكيل', amount: 2_500 } });
+    const ref = await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'REFUND', note: 'رد قيمة الكارت للتاجر', amount: 2_500 } });
     expect(ref.body.status).toBe('REFUND_PENDING');
     expect((await api('POST', `/admin/disputes/${id}/resolve`, { token: maker.token, body: { outcome: 'NO_ACTION', note: 'محاولة تانية' } })).body.error.code).toBe('DISPUTE_CLOSED');
     expect(await balance()).toBe(before); // لسه مستني موافقة
@@ -779,7 +782,7 @@ describe('PayHub end-to-end', () => {
     expect(failed.body.items.every((i: { status: string }) => i.status === 'FAILED')).toBe(true);
   });
 
-  // ================================================================ التحكم في الوكلاء
+  // ================================================================ التحكم في التجار
   test('per-agent service block and custom commission', async () => {
     const svc = await api('GET', `/admin/agents/${agentId}/services`, { token: maker.token });
     const vf = svc.body.items.find((s: { code: string }) => s.code === 'VODAFONE_TOPUP');
@@ -788,10 +791,10 @@ describe('PayHub end-to-end', () => {
     // عمولة أعلى من عمولة المزود = مرفوضة
     const high = await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: false, commission: { bp: 151, fixed: 0 } }] } });
     expect(high.body.error.code).toBe('COMMISSION_TOO_HIGH');
-    // المالية ما تقدرش تعدل خدمات الوكيل
+    // المالية ما تقدرش تعدل خدمات التاجر
     expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: checker.token, body: { items: [{ serviceId: vf.id, blocked: true, commission: null }] } })).status).toBe(403);
 
-    // قفل الخدمة: تختفي من كتالوج الوكيل والدفع يترفض
+    // قفل الخدمة: تختفي من كتالوج التاجر والدفع يترفض
     expect((await api('PUT', `/admin/agents/${agentId}/services`, { token: maker.token, body: { items: [{ serviceId: vf.id, blocked: true, commission: null, note: 'اختبار قفل' }] } })).status).toBe(200);
     const cat = await device.get('/agent/v1/catalog');
     const codes = cat.body.items.flatMap((c: { services: { code: string }[] }) => c.services.map((s) => s.code));
@@ -877,9 +880,9 @@ describe('PayHub end-to-end', () => {
     expect(me0.available).toBe(me0.balance);
 
     const limit = me0.balance + 50_000;
-    const req = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: limit, reason: 'وكيل منتظم من سنة' } });
+    const req = await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: limit, reason: 'تاجر منتظم من سنة' } });
     expect(req.status).toBe(201);
-    // طلبين مفتوحين لنفس الوكيل = مرفوض
+    // طلبين مفتوحين لنفس التاجر = مرفوض
     expect((await api('POST', `/admin/agents/${agentId}/credit`, { token: maker.token, body: { newLimit: 1_000, reason: 'طلب تاني' } })).body.error.code).toBe('CREDIT_PENDING');
     expect((await api('POST', `/admin/credit-requests/${req.body.id}/approve`, { token: maker.token, body: {} })).body.error.code).toBe('MAKER_CHECKER');
     expect((await api('POST', `/admin/credit-requests/${req.body.id}/approve`, { token: checker.token, body: { note: 'تمام' } })).body.status).toBe('APPROVED');
@@ -924,7 +927,7 @@ describe('PayHub end-to-end', () => {
     const mine = (await device.get('/agent/v1/me')).body;
     const targeted = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `عرض خاص ${run}`, body: 'عمولة زيادة الأسبوع ده', level: 'PROMO', audience: 'AGENTS', agentCodes: [mine.code] } });
     expect(targeted.status).toBe(201);
-    const otherGov = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `أسوان ${run}`, body: 'لوكلاء أسوان بس', audience: 'GOVERNORATE', governorate: 'أسوان' } });
+    const otherGov = await api('POST', '/admin/announcements', { token: maker.token, body: { title: `أسوان ${run}`, body: 'لتجار أسوان بس', audience: 'GOVERNORATE', governorate: 'أسوان' } });
     expect(otherGov.status).toBe(201);
     expect((await api('POST', '/admin/announcements', { token: maker.token, body: { title: 'x x x', body: 'y y y', audience: 'AGENTS', agentCodes: ['99999999'] } })).body.error.code).toBe('UNKNOWN_AGENT_CODES');
     expect((await api('POST', '/admin/announcements', { token: maker.token, body: { title: 'x x x', body: 'y y y', audience: 'TIER' } })).body.error.code).toBe('TIER_REQUIRED');
@@ -962,7 +965,7 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', '/admin/tiers', { token: checker.token, body: { code: `${code}X`, nameAr: 'x x' } })).status).toBe(403);
     expect((await api('PATCH', `/admin/tiers/${t.body.id}`, { token: maker.token, body: { nameAr: 'شريحة اختبار ٢' } })).status).toBe(200);
 
-    // وكيل جديد (لسه مستني KYC) + وكيل مش موجود
+    // تاجر جديد (لسه مستني KYC) + تاجر مش موجود
     const c = await api('POST', '/admin/agents', {
       token: maker.token,
       body: {
@@ -1251,7 +1254,7 @@ describe('PayHub end-to-end', () => {
     const ids: number[] = [];
     t.after(async () => { for (const id of ids) await post(`/agent/v1/favorites/${id}/delete`, {}); });
 
-    // آخر الأرقام من عمليات الوكيل الناجحة — الرقم كامل (هو اللي كتبه)
+    // آخر الأرقام من عمليات التاجر الناجحة — الرقم كامل (هو اللي كتبه)
     const recent = await device.get('/agent/v1/recent-accounts?service=VODAFONE_TOPUP');
     expect(recent.status).toBe(200);
     const r0 = recent.body.items.find((i: { account: string }) => i.account === '01012345670');
@@ -1404,7 +1407,21 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', '/agent/v1/signup/verify', { body: { challengeId: s1.body.challengeId, phone: p, code } })).status).toBe(401);
 
     // 3) البيانات
-    const details = { signupToken: token, phone: p, shopName: `محل تجربة ${run}`, ownerName: 'أحمد محمد علي', nationalId: nid, governorate: 'الجيزة', city: 'الدقي', address: 'شارع التحرير' };
+    const front = fakeJpeg();
+    const back = fakeJpeg();
+    const details = {
+      signupToken: token, phone: p, shopName: `محل تجربة ${run}`, ownerName: 'أحمد محمد علي', nationalId: nid, governorate: 'الجيزة', city: 'الدقي', address: 'شارع التحرير',
+      idFront: front.toString('base64'), idBack: back.toString('base64'),
+    };
+    // صور البطاقة إجبارية، صور بس (مش PDF ولا ملف تنفيذي)، والوش غير الضهر
+    const noImages: Partial<typeof details> = { ...details };
+    delete noImages.idFront;
+    expect((await api('POST', '/agent/v1/signup/complete', { body: noImages })).status).toBe(400);
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(200)]).toString('base64');
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, idFront: pdf } })).body.error.code).toBe('UNSUPPORTED_FILE');
+    const exe = Buffer.concat([Buffer.from('MZ'), randomBytes(200)]).toString('base64');
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, idBack: exe } })).body.error.code).toBe('UNSUPPORTED_FILE');
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, idBack: details.idFront } })).body.error.code).toBe('SAME_ID_IMAGE');
     expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, governorate: 'مكان مش موجود' } })).status).toBe(400);
     expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, ownerName: 'أحمدمحمد' } })).status).toBe(400);
     expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, nationalId: '12345678901234' } })).body.error.code).toBe('INVALID_NATIONAL_ID');
@@ -1424,6 +1441,17 @@ describe('PayHub end-to-end', () => {
     const ch = await db.db.selectFrom('agent_signup_challenges').select(['agent_id', 'consumed_at']).where('id', '=', s1.body.challengeId).executeTakeFirstOrThrow();
     expect(ch.agent_id).toBe(agentId);
 
+    // صور البطاقة اتخزنت مشفرة كمستندات KYC باسم التاجر نفسه، والموظف يقدر يفتحها
+    const ops = await adminSession('OPERATIONS');
+    const docs = await api('GET', `/admin/agents/${agentId}/documents`, { token: ops.token });
+    expect(docs.body.items.map((d: { kind: string }) => d.kind).sort()).toEqual(['NATIONAL_ID_BACK', 'NATIONAL_ID_FRONT']);
+    expect(docs.body.items[0]).toMatchObject({ uploaded_by: 'التاجر (من التطبيق)', by_agent: true, mime: 'image/jpeg' });
+    const stored = await db.db.selectFrom('agent_documents').select(['content_enc', 'uploaded_by']).where('agent_id', '=', agentId).execute();
+    expect(stored.every((d) => d.uploaded_by === null && !d.content_enc.includes(front.subarray(4, 40)))).toBe(true);
+    const frontDoc = docs.body.items.find((d: { kind: string }) => d.kind === 'NATIONAL_ID_FRONT');
+    const opened = await fetch(`${base}/api/admin/agents/${agentId}/documents/${frontDoc.id}`, { headers: { authorization: `Bearer ${ops.token}` } });
+    expect(Buffer.from(await opened.arrayBuffer()).equals(front)).toBe(true);
+
     // الرقم بقى متسجل، والدخول قبل المراجعة بيقول إن الطلب تحت المراجعة
     expect((await api('POST', '/agent/v1/signup/start', { body: { phone: p } })).body.error.code).toBe('PHONE_EXISTS');
     const dev = new Device();
@@ -1431,7 +1459,6 @@ describe('PayHub end-to-end', () => {
     expect(early.body.error.code).toBe('SIGNUP_PENDING');
 
     // الموافقة من اللوحة → كلمة سر مؤقتة 8 أرقام على رقمه
-    const ops = await adminSession('OPERATIONS');
     const ok = await api('POST', `/admin/agents/${agentId}/kyc-approve`, { token: ops.token });
     expect(ok.status).toBe(200);
     expect(lastCode()).toMatch(/: [1-9][0-9]{7}\n/);
@@ -1486,6 +1513,47 @@ describe('PayHub end-to-end', () => {
     // الرجوع لوضع التطوير مسموح في الاختبارات (مش إنتاج حقيقي)
     expect((await put({ driver: 'console' })).status).toBe(200);
     expect((await api('GET', '/admin/sms', { token: maker.token })).body.config).toMatchObject({ driver: 'console', tokenConfigured: true });
+  });
+
+  test('wallet top-up request from the app needs a deposit receipt, stored encrypted and shown to the approver', async (t) => {
+    const ref = `RCPT-${run}`;
+    const base64 = (b: Buffer) => b.toString('base64');
+    const req = (receipt?: unknown) => device.signed('POST', '/agent/v1/topup-requests', { amount: 150_000, method: 'BANK_TRANSFER', externalRef: ref, ...(receipt ? { receipt } : {}) });
+    expect((await req()).body.error.code).toBe('RECEIPT_REQUIRED');
+    expect((await req({ contentBase64: base64(Buffer.concat([Buffer.from('MZ'), randomBytes(300)])) })).body.error.code).toBe('UNSUPPORTED_FILE');
+
+    const img = fakeJpeg(2_000);
+    const r = await req({ contentBase64: base64(img), fileName: 'إيصال.jpg' });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ status: 'PENDING', hasReceipt: true });
+    t.after(async () => { await db.db.updateTable('wallet_topups').set({ status: 'REJECTED', decision_note: 'test cleanup' }).where('id', '=', r.body.id).where('status', '=', 'PENDING').execute(); });
+
+    // متشفر في القاعدة
+    const row = await db.db.selectFrom('wallet_topup_receipts').select(['content_enc', 'mime', 'size_bytes']).where('topup_id', '=', r.body.id).executeTakeFirstOrThrow();
+    expect(row).toMatchObject({ mime: 'image/jpeg', size_bytes: img.length });
+    expect(row.content_enc.includes(img.subarray(4, 60))).toBe(false);
+
+    // التاجر شايف إن الإيصال مرفق
+    const mine = await device.get('/agent/v1/topup-requests');
+    expect(mine.body.items.find((i: { id: number }) => i.id === r.body.id).hasReceipt).toBe(true);
+
+    // موظف الموافقة بيشوف الإيصال، والفتح بيتسجل في سجل التدقيق
+    const list = await api('GET', `/admin/topups?status=PENDING&agentId=${agentId}`, { token: checker.token });
+    expect(list.body.items.find((i: { id: number }) => i.id === r.body.id)).toMatchObject({ has_receipt: true, receipt_mime: 'image/jpeg' });
+    const file = await fetch(`${base}/api/admin/topups/${r.body.id}/receipt`, { headers: { authorization: `Bearer ${checker.token}` } });
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('image/jpeg');
+    expect(Buffer.from(await file.arrayBuffer()).equals(img)).toBe(true);
+    const audit = await db.db.selectFrom('audit_logs').select('id').where('action', '=', 'topup.receipt_viewed').where('target_id', '=', String(r.body.id)).execute();
+    expect(audit.length).toBeGreaterThan(0);
+    expect((await api('GET', '/admin/topups/999999999/receipt', { token: checker.token })).status).toBe(404);
+
+    // الموظف يقدر يسجل طلب من غير إيصال (اختياري) أو بإيصال PDF
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(300)]);
+    const a = await api('POST', '/admin/topups', { token: maker.token, body: { agentId, amount: 50_000, method: 'CASH_DEPOSIT', externalRef: `${ref}-A`, receipt: { contentBase64: base64(pdf) } } });
+    expect(a.status).toBe(201);
+    expect(a.body.hasReceipt).toBe(true);
+    await db.db.updateTable('wallet_topups').set({ status: 'REJECTED', decision_note: 'test cleanup' }).where('id', '=', a.body.id).execute();
   });
 
   test('refresh token rotation detects reuse and kills the session family', async () => {

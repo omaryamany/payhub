@@ -117,7 +117,7 @@ class _FavoritesTabState extends State<FavoritesTab> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('المفضلة')),
+      appBar: const PageHeading(icon: Icons.star_rounded, title: 'المفضلة', subtitle: 'أرقام عملائك المحفوظة — لمسة وتدفع', color: Color(0xFFB54708)),
       body: ListenableBuilder(
         listenable: Listenable.merge([FavoritesStore.instance, CatalogStore.instance]),
         builder: (context, _) {

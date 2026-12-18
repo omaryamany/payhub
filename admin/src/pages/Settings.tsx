@@ -29,7 +29,7 @@ export function LedgerPage() {
                 {data.accounts.map((a) => (
                   <tr key={a.id}><td>{a.name}</td><td className="mono">{a.code}</td><td>{TYPE[a.type]}</td><td>{money(a.balance)}</td></tr>
                 ))}
-                <tr className="total"><td>إجمالي محافظ الوكلاء ({count(data.agentWallets.count)})</td><td className="mono">AGENT_WALLET:*</td><td>{TYPE.LIABILITY}</td><td>{money(data.agentWallets.total)}</td></tr>
+                <tr className="total"><td>إجمالي محافظ التجار ({count(data.agentWallets.count)})</td><td className="mono">AGENT_WALLET:*</td><td>{TYPE.LIABILITY}</td><td>{money(data.agentWallets.total)}</td></tr>
               </tbody>
             </table>
           </Card>

@@ -22,7 +22,7 @@ export interface ReportRow {
   fees: number;              // رسوم العملاء (إيراد)
   providerCommission: number;
   agentCommission: number;
-  net: number;               // صافي ربح الشركة = عمولة المزود + الرسوم − عمولة الوكيل
+  net: number;               // صافي ربح الشركة = عمولة المزود + الرسوم − عمولة التاجر
 }
 
 const MAX_DAYS = 93;
@@ -156,9 +156,9 @@ export class ReportsService {
    * نظرة عامة للإدارة على فترة:
    *  - الإجماليات مقارنة بالفترة اللي قبلها بنفس الطول
    *  - منحنى يومي (أيام من غير عمليات بتظهر صفر)
-   *  - الأقسام، وأكتر الوكلاء بيعًا
+   *  - الأقسام، وأكتر التجار بيعًا
    *  - خريطة يوم الأسبوع × الساعة (توقيت القاهرة) — وقت الذروة
-   *  - نشاط الوكلاء: مين باع، مين جديد، ومين مفعّل وما باعش خالص
+   *  - نشاط التجار: مين باع، مين جديد، ومين مفعّل وما باعش خالص
    */
   async overview(range: Range) {
     const { fromUtc, toUtc, days } = rangeToUtc(range);
@@ -198,7 +198,7 @@ export class ReportsService {
 
     const active = new Set(activeIds.map((a) => a.agent_id));
     const statusCount = Object.fromEntries(agentsNow.map((a) => [a.status, Number(a.n)])) as Record<string, number>;
-    // وكلاء مفعّلين ما باعوش في الفترة: آخر عملية ناجحة ليهم ورصيدهم — الأقرب توقفًا الأول
+    // تجار مفعّلين ما باعوش في الفترة: آخر عملية ناجحة ليهم ورصيدهم — الأقرب توقفًا الأول
     const inactive = await db.selectFrom('agents as a')
       .leftJoin('ledger_accounts as la', (j) => j.onRef('la.owner_id', '=', 'a.id').on('la.owner_type', '=', 'AGENT'))
       .select(['a.id', 'a.code', 'a.shop_name', 'a.governorate', 'a.created_at', 'la.balance'])
@@ -240,7 +240,7 @@ export class ReportsService {
   async summaryCsv(adminId: number, range: Range, groupBy: GroupBy, meta: RequestMeta) {
     const s = await this.summary(range, groupBy);
     await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'report.export', meta, data: { kind: 'summary', ...range, groupBy, rows: s.rows.length } });
-    const headers = ['الكود', 'الاسم', 'عدد العمليات', 'ناجحة', 'فاشلة', 'معلقة', 'المبلغ (ج.م)', 'الرسوم', 'عمولة المزود', 'عمولة الوكيل', 'صافي الربح'];
+    const headers = ['الكود', 'الاسم', 'عدد العمليات', 'ناجحة', 'فاشلة', 'معلقة', 'المبلغ (ج.م)', 'الرسوم', 'عمولة المزود', 'عمولة التاجر', 'صافي الربح'];
     const line = (r: Omit<ReportRow, 'key' | 'label'> & { key: string; label: string }) =>
       [r.key, r.label, r.count, r.success, r.failed, r.pending, egp(r.amount), egp(r.fees), egp(r.providerCommission), egp(r.agentCommission), egp(r.net)];
     return {
@@ -267,14 +267,14 @@ export class ReportsService {
     return {
       filename: `transactions-${range.from}_${range.to}.csv`,
       body: toCsv(
-        ['المرجع', 'التاريخ', 'وقت الإتمام', 'الحالة', 'كود الوكيل', 'المحل', 'الخدمة', 'المزود', 'الحساب', 'المبلغ', 'الرسوم', 'عمولة المزود', 'عمولة الوكيل', 'مرجع المزود'],
+        ['المرجع', 'التاريخ', 'وقت الإتمام', 'الحالة', 'كود التاجر', 'المحل', 'الخدمة', 'المزود', 'الحساب', 'المبلغ', 'الرسوم', 'عمولة المزود', 'عمولة التاجر', 'مرجع المزود'],
         rows.map((r) => [r.public_ref, fmt(r.created_at), fmt(r.completed_at), r.status, r.agent_code, r.shop_name, r.service, r.provider,
           r.billing_account_masked, egp(Number(r.amount)), egp(Number(r.customer_fee)), egp(Number(r.provider_commission)), egp(Number(r.agent_commission)), r.provider_ref]),
       ),
     };
   }
 
-  /** كشف حساب وكيل لفترة */
+  /** كشف حساب تاجر لفترة */
   async statementCsv(adminId: number, agentId: number, range: Range, meta: RequestMeta) {
     const { fromUtc, toUtc } = rangeToUtc(range);
     const agent = await this.database.db.selectFrom('agents').select(['code']).where('id', '=', agentId).executeTakeFirst();

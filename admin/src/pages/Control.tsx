@@ -25,7 +25,7 @@ const DISPUTE_ACTION: Record<string, string> = {
 };
 const ACTION_TONE: Record<string, string> = { REFUND_APPROVED: 'good', RESOLVED: 'good', REJECTED: 'bad', REFUND_REJECTED: 'bad', REFUND_REQUESTED: 'warn', OPENED: 'warn' };
 const OUTCOME: Record<string, string> = { REFUND: 'اترد المبلغ', NO_ACTION: 'من غير إجراء' };
-const OPENED_BY: Record<string, string> = { AGENT: 'الوكيل من التطبيق', ADMIN: 'موظف نيابة عن الوكيل' };
+const OPENED_BY: Record<string, string> = { AGENT: 'التاجر من التطبيق', ADMIN: 'موظف نيابة عن التاجر' };
 
 interface DisputeRow {
   id: number; reason: string; description: string; status: string; outcome: string | null; opened_by_type: string; created_at: string; updated_at: string;
@@ -50,7 +50,7 @@ export function DisputesPage() {
 
   return (
     <>
-      <PageHeader title="الشكاوى" subtitle="شكاوى الوكلاء على عمليات ناجحة — أي رد مبلغ بيعدّي على موافقة موظف تاني" />
+      <PageHeader title="الشكاوى" subtitle="شكاوى التجار على عمليات ناجحة — أي رد مبلغ بيعدّي على موافقة موظف تاني" />
       <div className="pills" role="tablist" aria-label="حالة الشكوى">
         {DISPUTE_TABS.map((t) => {
           const n = badge(t.key);
@@ -66,7 +66,7 @@ export function DisputesPage() {
       {data && data.items.length > 0 && (
         <section className="card flush">
           <table className="table">
-            <thead><tr><th>الشكوى</th><th>الوكيل</th><th>العملية</th><th>السبب</th><th>الحالة</th><th>مع</th></tr></thead>
+            <thead><tr><th>الشكوى</th><th>التاجر</th><th>العملية</th><th>السبب</th><th>الحالة</th><th>مع</th></tr></thead>
             <tbody>
               {data.items.map((d) => (
                 <tr key={d.id}>
@@ -128,7 +128,7 @@ export function DisputeDetailPage() {
 
       <div className="split">
         <div>
-          <Card title="شكوى الوكيل">
+          <Card title="شكوى التاجر">
             <p className="quote">{d.description}</p>
           </Card>
           <Card title="العملية" actions={<Link className="link small" to={`/transactions/${d.transaction_id}`}>تفاصيل العملية</Link>}>
@@ -150,7 +150,7 @@ export function DisputeDetailPage() {
                   <span className="tl-rail"><span className={`tl-dot ${ACTION_TONE[e.action] ?? ''}`} /><span className="tl-line" /></span>
                   <div className="tl-body">
                     <strong>{DISPUTE_ACTION[e.action] ?? e.action}</strong>
-                    <small className="muted">{date(e.created_at)} · {e.actor_type === 'AGENT' ? 'الوكيل' : e.actor_name ?? 'النظام'}</small>
+                    <small className="muted">{date(e.created_at)} · {e.actor_type === 'AGENT' ? 'التاجر' : e.actor_name ?? 'النظام'}</small>
                     {e.note && <span className="small">{e.note}</span>}
                   </div>
                 </li>
@@ -161,7 +161,7 @@ export function DisputeDetailPage() {
                 e.preventDefault();
                 void act.run(async () => { await post(`/admin/disputes/${d.id}/notes`, { note: note.trim() }); setNote(''); await reload(); });
               }}>
-                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="ضيف ملاحظة للمتابعة (مكالمة مع المزود، رد الوكيل…)" maxLength={500} aria-label="ملاحظة" />
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="ضيف ملاحظة للمتابعة (مكالمة مع المزود، رد التاجر…)" maxLength={500} aria-label="ملاحظة" />
                 <button className="btn" disabled={act.busy || note.trim().length < 2}>إضافة</button>
               </form>
             )}
@@ -172,7 +172,7 @@ export function DisputeDetailPage() {
           {d.status === 'REFUND_PENDING' && (
             <div className="card strong">
               <h2>رد مبلغ مستني موافقة</h2>
-              <p className="muted small">طلب تسوية بـ {money(d.adjustment_amount)} لمحفظة الوكيل. الشكوى هتتقفل لوحدها أول ما موظف تاني يوافق عليه.</p>
+              <p className="muted small">طلب تسوية بـ {money(d.adjustment_amount)} لمحفظة التاجر. الشكوى هتتقفل لوحدها أول ما موظف تاني يوافق عليه.</p>
               {can('adjustments.approve') && <Link className="btn wide" to="/adjustments">افتح طلبات التسوية</Link>}
             </div>
           )}
@@ -220,7 +220,7 @@ function ResolveDispute({ d, onDone }: { d: DisputeDetail; onDone: () => void })
           <legend className="sr-only">القرار</legend>
           <label className="choice">
             <input type="radio" name="outcome" checked={outcome === 'REFUND'} disabled={!canRefund} onChange={() => setOutcome('REFUND')} />
-            <span><strong>رد المبلغ للوكيل</strong><small>{canRefund ? 'طلب تسوية دائن بموافقة موظف تاني' : 'محتاج صلاحية طلب تسوية'}</small></span>
+            <span><strong>رد المبلغ للتاجر</strong><small>{canRefund ? 'طلب تسوية دائن بموافقة موظف تاني' : 'محتاج صلاحية طلب تسوية'}</small></span>
           </label>
           <label className="choice">
             <input type="radio" name="outcome" checked={outcome === 'NO_ACTION'} onChange={() => setOutcome('NO_ACTION')} />
@@ -232,7 +232,7 @@ function ResolveDispute({ d, onDone }: { d: DisputeDetail; onDone: () => void })
           </label>
         </fieldset>
         {outcome === 'REFUND' && <Field label="المبلغ (ج)" hint={`أقصى حاجة ${money(max)} (المبلغ + الرسوم)`}><input dir="ltr" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>}
-        <Field label={outcome === 'REJECT' ? 'سبب الرفض' : 'ملخص القرار'} hint="بيظهر للوكيل في التطبيق">
+        <Field label={outcome === 'REJECT' ? 'سبب الرفض' : 'ملخص القرار'} hint="بيظهر للتاجر في التطبيق">
           <textarea rows={3} required minLength={5} maxLength={255} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <ErrorBox error={error} />
@@ -244,7 +244,7 @@ function ResolveDispute({ d, onDone }: { d: DisputeDetail; onDone: () => void })
   );
 }
 
-/** فتح شكوى من صفحة العملية (نيابة عن الوكيل لما يتصل بالدعم) */
+/** فتح شكوى من صفحة العملية (نيابة عن التاجر لما يتصل بالدعم) */
 export function OpenDisputeModal({ publicRef, onClose }: { publicRef: string; onClose: () => void }) {
   const nav = useNavigate();
   const [reason, setReason] = useState('NOT_RECEIVED');
@@ -264,7 +264,7 @@ export function OpenDisputeModal({ publicRef, onClose }: { publicRef: string; on
             {Object.entries(REASON).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Field>
-        <Field label="الوكيل بيقول إيه؟"><textarea rows={4} required minLength={5} maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        <Field label="التاجر بيقول إيه؟"><textarea rows={4} required minLength={5} maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>فتح الشكوى</button>
       </form>
@@ -285,8 +285,8 @@ interface RiskEvent {
 interface Blocked { id: number; account_masked: string; reason: string; created_at: string; created_by_name: string }
 
 const RULE_KIND: Record<string, { label: string; count: boolean; amount: boolean }> = {
-  DUPLICATE: { label: 'نفس الرقم ونفس المبلغ من نفس الوكيل', count: true, amount: false },
-  AGENT_VELOCITY: { label: 'عدد عمليات الوكيل في فترة', count: true, amount: false },
+  DUPLICATE: { label: 'نفس الرقم ونفس المبلغ من نفس التاجر', count: true, amount: false },
+  AGENT_VELOCITY: { label: 'عدد عمليات التاجر في فترة', count: true, amount: false },
   ACCOUNT_VELOCITY: { label: 'عدد عمليات على نفس الرقم في فترة', count: true, amount: false },
   ACCOUNT_AMOUNT: { label: 'إجمالي المبالغ على نفس الرقم في فترة', count: false, amount: true },
   LARGE_AMOUNT: { label: 'عملية واحدة بمبلغ كبير', count: false, amount: true },
@@ -345,7 +345,7 @@ function RiskEvents({ manage }: { manage: boolean }) {
       {data && data.items.length > 0 && (
         <section className="card flush">
           <table className="table">
-            <thead><tr><th>الوقت</th><th>القاعدة</th><th>الوكيل</th><th>العملية</th><th>التفاصيل</th><th /></tr></thead>
+            <thead><tr><th>الوقت</th><th>القاعدة</th><th>التاجر</th><th>العملية</th><th>التفاصيل</th><th /></tr></thead>
             <tbody>
               {data.items.map((e) => (
                 <tr key={e.id}>
@@ -368,7 +368,7 @@ function RiskEvents({ manage }: { manage: boolean }) {
           <Pager page={page} pageSize={25} total={data.total} onPage={setPage} />
         </section>
       )}
-      {reviewing && <NoteModal title="مراجعة التنبيه" label="إيه اللي اتعمل؟" hint="مثلًا: اتصلنا بالوكيل والعميل معروف"
+      {reviewing && <NoteModal title="مراجعة التنبيه" label="إيه اللي اتعمل؟" hint="مثلًا: اتصلنا بالتاجر والعميل معروف"
         path={`/admin/risk/events/${reviewing.id}/review`} field="note" onClose={() => setReviewing(null)} onDone={() => { setReviewing(null); void reload(); }} />}
     </>
   );
@@ -435,7 +435,7 @@ function RuleModal({ r, onClose, onDone }: { r: Rule; onClose: () => void; onDon
         </div>
         <fieldset className="choices">
           <legend>لما القاعدة تنطبق</legend>
-          <label className="choice"><input type="radio" checked={action === 'BLOCK'} onChange={() => setAction('BLOCK')} /><span><strong>امنع العملية</strong><small>الوكيل بيشوف رسالة إن العملية اترفضت</small></span></label>
+          <label className="choice"><input type="radio" checked={action === 'BLOCK'} onChange={() => setAction('BLOCK')} /><span><strong>امنع العملية</strong><small>التاجر بيشوف رسالة إن العملية اترفضت</small></span></label>
           <label className="choice"><input type="radio" checked={action === 'FLAG'} onChange={() => setAction('FLAG')} /><span><strong>نبّه بس</strong><small>العملية بتعدّي وبتتسجل للمراجعة</small></span></label>
         </fieldset>
         <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القاعدة شغالة</label>
@@ -489,7 +489,7 @@ function BlockModal({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   return (
     <Modal title="منع رقم" onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await post('/admin/risk/blocklist', { account: account.trim(), reason: reason.trim() }); onDone(); }); }}>
-        <Field label="رقم الموبايل أو الحساب" hint="أي عملية على الرقم ده من أي وكيل هتترفض"><input dir="ltr" required pattern="[0-9A-Za-z\-]{3,40}" value={account} onChange={(e) => setAccount(e.target.value)} /></Field>
+        <Field label="رقم الموبايل أو الحساب" hint="أي عملية على الرقم ده من أي تاجر هتترفض"><input dir="ltr" required pattern="[0-9A-Za-z\-]{3,40}" value={account} onChange={(e) => setAccount(e.target.value)} /></Field>
         <Field label="السبب"><input required minLength={5} maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="مثلًا: بلاغ احتيال من شركة الاتصالات" /></Field>
         <ErrorBox error={error} />
         <button className="btn danger" disabled={busy}>منع الرقم</button>
@@ -697,7 +697,7 @@ export function ReconRunPage() {
           </table>
         )}
       </section>
-      {resolving && <NoteModal title="قفل الفرق" label="اتحل إزاي؟" hint="مثلًا: المزود صحح الكشف / اتعملت تسوية للوكيل"
+      {resolving && <NoteModal title="قفل الفرق" label="اتحل إزاي؟" hint="مثلًا: المزود صحح الكشف / اتعملت تسوية للتاجر"
         path={`/admin/reconciliation/items/${resolving.id}/resolve`} field="note" onClose={() => setResolving(null)} onDone={() => { setResolving(null); void reload(); }} />}
     </>
   );

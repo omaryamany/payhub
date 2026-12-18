@@ -28,7 +28,7 @@ export interface ProductPatch { nameAr?: string; nameEn?: string; descriptionAr?
 
 /** أقصى عمق للكتالوج: قسم ← قسم فرعي ← قسم فرعي تاني */
 export const MAX_CATEGORY_DEPTH = 3;
-/** حدود المبلغ لخدمات الفئات الثابتة: السعر بييجي من الفئة، والحد الفعلي هو حد الوكيل للعملية */
+/** حدود المبلغ لخدمات الفئات الثابتة: السعر بييجي من الفئة، والحد الفعلي هو حد التاجر للعملية */
 const PRODUCTS_RANGE = { min: 1, max: 100_000_000 };
 
 /**
@@ -66,7 +66,7 @@ export class CatalogService {
 
   // ================================================================ agent
   /**
-   * كتالوج تطبيق الوكيل:
+   * كتالوج تطبيق التاجر:
    *  - items: الأقسام اللي فيها خدمات (قايمة مسطحة بترتيب الشجرة — متوافقة مع الإصدارات القديمة)
    *  - tree:  نفس الأقسام كشجرة (قسم ← أقسام فرعية) للتصفح
    * الخدمة بتظهر لو هي شغالة، وكل الأقسام اللي فوقها شغالة، وليها مزود شغال،
@@ -88,7 +88,7 @@ export class CatalogService {
           'o.agent_bp as custom_bp', 'o.agent_fixed as custom_fixed',
         ])
         .where('s.status', '=', 'ACTIVE')
-        // الخدمات المقفولة على الوكيل ده ما بتظهرلوش أصلًا
+        // الخدمات المقفولة على التاجر ده ما بتظهرلوش أصلًا
         .where((eb) => eb.or([eb('o.is_blocked', 'is', null), eb('o.is_blocked', '=', false)]))
         .where((eb) => eb.exists(
           eb.selectFrom('provider_services as ps').innerJoin('providers as p', 'p.id', 'ps.provider_id')
@@ -480,7 +480,7 @@ export class CatalogService {
   // ================================================================ routing
   /**
    * ربط خدمة بمزود (أو تعديل الربط): كود الخدمة عند المزود + عمولتنا + الأولوية.
-   * ممنوع عمولة المزود تبقى أقل من عمولة أي شريحة وكلاء على الخدمة (خسارة في كل عملية).
+   * ممنوع عمولة المزود تبقى أقل من عمولة أي شريحة تجار على الخدمة (خسارة في كل عملية).
    */
   async upsertRoute(adminId: number, serviceId: number, input: RouteInput, meta: RequestMeta) {
     await this.database.tx(async (trx) => {
@@ -493,12 +493,12 @@ export class CatalogService {
       if (input.status === 'ACTIVE') {
         const tiers = await trx.selectFrom('tier_commissions').select(['agent_bp', 'agent_fixed']).where('service_id', '=', serviceId).execute();
         if (tiers.some((t) => t.agent_bp > input.commissionBp || Number(t.agent_fixed) > input.commissionFixed)) {
-          throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة شريحة وكلاء على الخدمة دي — عدّل عمولات الشرائح الأول');
+          throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة شريحة تجار على الخدمة دي — عدّل عمولات الشرائح الأول');
         }
         const custom = await trx.selectFrom('agent_service_overrides').select(['agent_bp', 'agent_fixed'])
           .where('service_id', '=', serviceId).where('agent_bp', 'is not', null).execute();
         if (custom.some((t) => t.agent_bp! > input.commissionBp || Number(t.agent_fixed) > input.commissionFixed)) {
-          throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة خاصة لوكيل على الخدمة دي — عدّل العمولات الخاصة الأول');
+          throw Errors.badRequest('COMMISSION_TOO_LOW', 'عمولة المزود أقل من عمولة خاصة لتاجر على الخدمة دي — عدّل العمولات الخاصة الأول');
         }
       }
       const values = {
@@ -517,7 +517,7 @@ export class CatalogService {
   }
 
   /**
-   * تعديل عمولة الوكيل لشريحة: ممنوع تبقى أعلى من عمولة أي مزود للخدمة
+   * تعديل عمولة التاجر لشريحة: ممنوع تبقى أعلى من عمولة أي مزود للخدمة
    * (وإلا الشركة تخسر في كل عملية).
    */
   async setTierCommission(adminId: number, serviceId: number, tierId: number, agentBp: number, agentFixed: number, meta: RequestMeta) {
@@ -525,7 +525,7 @@ export class CatalogService {
       const providers = await trx.selectFrom('provider_services').select(['commission_bp', 'commission_fixed'])
         .where('service_id', '=', serviceId).where('status', '=', 'ACTIVE').execute();
       const tooHigh = providers.some((p) => agentBp > p.commission_bp || agentFixed > Number(p.commission_fixed));
-      if (tooHigh) throw Errors.badRequest('COMMISSION_TOO_HIGH', 'عمولة الوكيل أعلى من عمولة المزود');
+      if (tooHigh) throw Errors.badRequest('COMMISSION_TOO_HIGH', 'عمولة التاجر أعلى من عمولة المزود');
       await trx.insertInto('tier_commissions').values({ tier_id: tierId, service_id: serviceId, agent_bp: agentBp, agent_fixed: agentFixed })
         .onDuplicateKeyUpdate({ agent_bp: agentBp, agent_fixed: agentFixed }).execute();
       await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'commission.tier_update', targetType: 'service', targetId: serviceId, meta, data: { tierId, agentBp, agentFixed } }, trx);

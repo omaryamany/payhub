@@ -64,8 +64,9 @@ class Session extends ChangeNotifier {
     await _handleAuth(r);
   }
 
-  Future<void> completeSetup(String newPassword, String pin) async {
-    final r = await api.postSigned('/agent/v1/auth/setup', {'newPassword': newPassword, 'pin': pin});
+  /// أول دخول: كلمة سر جديدة بدل المؤقتة (الرقم السري للعمليات اتلغى)
+  Future<void> completeSetup(String newPassword) async {
+    final r = await api.postSigned('/agent/v1/auth/setup', {'newPassword': newPassword});
     await _handleAuth(r);
   }
 

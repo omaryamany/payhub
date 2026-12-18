@@ -40,11 +40,11 @@ export function AgentServicesCard({ agentId, closed, onChanged }: { agentId: num
     act.run(async () => { await put(`/admin/agents/${agentId}/services`, { items }); await reload(); onChanged(); });
 
   const toggle = (s: AgentService) => {
-    const msg = s.blocked ? `فتح "${s.name_ar}" للوكيل؟` : `قفل "${s.name_ar}" على الوكيل؟ هتختفي من التطبيق عنده فورًا.`;
+    const msg = s.blocked ? `فتح "${s.name_ar}" للتاجر؟` : `قفل "${s.name_ar}" على التاجر؟ هتختفي من التطبيق عنده فورًا.`;
     if (window.confirm(msg)) void save([{ serviceId: s.id, blocked: !s.blocked, commission: s.customCommission, note: s.note ?? undefined }]);
   };
   const toggleCategory = (items: AgentService[], block: boolean) => {
-    const msg = block ? `قفل كل خدمات القسم (${items.length}) على الوكيل؟` : `فتح كل خدمات القسم (${items.length}) للوكيل؟`;
+    const msg = block ? `قفل كل خدمات القسم (${items.length}) على التاجر؟` : `فتح كل خدمات القسم (${items.length}) للتاجر؟`;
     if (window.confirm(msg)) void save(items.map((s) => ({ serviceId: s.id, blocked: block, commission: s.customCommission, note: s.note ?? undefined })));
   };
 
@@ -55,9 +55,9 @@ export function AgentServicesCard({ agentId, closed, onChanged }: { agentId: num
         <button role="tab" aria-selected={filter === 'custom'} className={filter === 'custom' ? 'on' : ''} onClick={() => setFilter('custom')}>استثناءات ({count(special)})</button>
       </div>
     }>
-      <p className="muted small">الوكيل بياخد عمولة شريحته. ممكن تقفل خدمة عليه، أو تديله عمولة خاصة (ما تعدّيش عمولة المزود).</p>
+      <p className="muted small">التاجر بياخد عمولة شريحته. ممكن تقفل خدمة عليه، أو تديله عمولة خاصة (ما تعدّيش عمولة المزود).</p>
       <ErrorBox error={error ?? act.error} />
-      {data && groups.length === 0 && <Empty>{filter === 'custom' ? 'مفيش استثناءات — الوكيل ماشي بإعدادات شريحته' : 'لا توجد خدمات'}</Empty>}
+      {data && groups.length === 0 && <Empty>{filter === 'custom' ? 'مفيش استثناءات — التاجر ماشي بإعدادات شريحته' : 'لا توجد خدمات'}</Empty>}
       {groups.map(([cat, items]) => (
         <div key={cat} className="svc-group">
           <div className="svc-group-head">
@@ -70,7 +70,7 @@ export function AgentServicesCard({ agentId, closed, onChanged }: { agentId: num
             )}
           </div>
           <table className="table compact">
-            <thead><tr><th>الخدمة</th><th>عمولة الشريحة</th><th>العمولة الفعلية</th><th>متاحة للوكيل</th><th></th></tr></thead>
+            <thead><tr><th>الخدمة</th><th>عمولة الشريحة</th><th>العمولة الفعلية</th><th>متاحة للتاجر</th><th></th></tr></thead>
             <tbody>
               {items.map((s) => (
                 <tr key={s.id} className={s.blocked ? 'row-off' : ''}>
@@ -128,7 +128,7 @@ function CommissionModal({ s, onClose, onSave }: { s: AgentService; onClose: () 
           <Field label="نسبة (%)"><input dir="ltr" inputMode="decimal" placeholder="1.2" value={pct} onChange={(e) => setPct(e.target.value)} /></Field>
           <Field label="مبلغ ثابت (ج)"><input dir="ltr" inputMode="decimal" placeholder="0" value={fixed} onChange={(e) => setFixed(e.target.value)} /></Field>
         </div>
-        <Field label="ملاحظة (اختياري)" hint="ليه الوكيل ده ليه عمولة مختلفة"><input maxLength={255} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        <Field label="ملاحظة (اختياري)" hint="ليه التاجر ده ليه عمولة مختلفة"><input maxLength={255} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         {over && <div className="alert warn small">العمولة دي أعلى من عمولة المزود — الشركة هتخسر في كل عملية، والنظام هيرفضها.</div>}
         <ErrorBox error={error} />
         <div className="row-actions">
@@ -329,10 +329,10 @@ function CreditRequestModal({ agentId, info, onClose, onDone }: { agentId: numbe
   return (
     <Modal title="طلب تغيير حد الآجل" onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await post(`/admin/agents/${agentId}/credit`, { newLimit: p, reason }); onDone(); }); }}>
-        <Field label="الحد الجديد (ج)" hint="صفر = إلغاء الآجل. الوكيل يقدر يبيع لحد ما رصيده يوصل سالب المبلغ ده">
+        <Field label="الحد الجديد (ج)" hint="صفر = إلغاء الآجل. التاجر يقدر يبيع لحد ما رصيده يوصل سالب المبلغ ده">
           <input required dir="ltr" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
         </Field>
-        {info.used > 0 && !Number.isNaN(p) && p < info.used && <div className="alert warn small">الوكيل مستخدم {money(info.used)} — الحد ما ينفعش يقل عن كده قبل ما يسدد.</div>}
+        {info.used > 0 && !Number.isNaN(p) && p < info.used && <div className="alert warn small">التاجر مستخدم {money(info.used)} — الحد ما ينفعش يقل عن كده قبل ما يسدد.</div>}
         <Field label="السبب"><textarea required minLength={5} maxLength={255} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         <p className="muted small">الطلب محتاج موافقة موظف تاني من المالية.</p>
         <ErrorBox error={error} />
@@ -371,7 +371,7 @@ export function CreditRequestsPanel() {
       {!!data?.items.length && (
         <>
           <table className="table compact">
-            <thead><tr><th>#</th><th>الوكيل</th><th>من ← إلى</th><th>الرصيد الحالي</th><th>السبب</th><th>طلبه</th><th>الحالة</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>التاجر</th><th>من ← إلى</th><th>الرصيد الحالي</th><th>السبب</th><th>طلبه</th><th>الحالة</th><th></th></tr></thead>
             <tbody>
               {data.items.map((r) => (
                 <tr key={r.id}>
@@ -414,7 +414,7 @@ export function TiersModal({ onClose }: { onClose: () => void }) {
     <Modal title="شرائح العمولة" onClose={onClose}>
       <ErrorBox error={error ?? act.error} />
       <table className="table compact">
-        <thead><tr><th>الشريحة</th><th>الكود</th><th>الوكلاء</th><th>خدمات ليها عمولة</th><th></th></tr></thead>
+        <thead><tr><th>الشريحة</th><th>الكود</th><th>التجار</th><th>خدمات ليها عمولة</th><th></th></tr></thead>
         <tbody>
           {data?.items.map((t) => (
             <tr key={t.id}>
@@ -470,7 +470,7 @@ export function BulkModal({ ids, onClose, onDone }: { ids: number[]; onClose: ()
         <p><strong>{count(result.done)}</strong> اتنفذ • <strong className={result.failed ? 'neg' : ''}>{count(result.failed)}</strong> ما اتنفذش</p>
         {failed.length > 0 && (
           <table className="table compact">
-            <thead><tr><th>الوكيل (ID)</th><th>السبب</th></tr></thead>
+            <thead><tr><th>التاجر (ID)</th><th>السبب</th></tr></thead>
             <tbody>{failed.map((r) => <tr key={r.id}><td>{r.id}</td><td>{r.message ?? r.code}</td></tr>)}</tbody>
           </table>
         )}
@@ -479,10 +479,10 @@ export function BulkModal({ ids, onClose, onDone }: { ids: number[]; onClose: ()
     );
   }
   return (
-    <Modal title={`إجراء على ${count(ids.length)} وكيل`} onClose={onClose}>
+    <Modal title={`إجراء على ${count(ids.length)} تاجر`} onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        const warn = action === 'SUSPEND' ? `إيقاف ${ids.length} وكيل؟ هيخرجوا من التطبيق فورًا.` : `تنفيذ على ${ids.length} وكيل؟`;
+        const warn = action === 'SUSPEND' ? `إيقاف ${ids.length} تاجر؟ هيخرجوا من التطبيق فورًا.` : `تنفيذ على ${ids.length} تاجر؟`;
         if (!window.confirm(warn)) return;
         void run(async () => {
           setResult(await post('/admin/agents/bulk', { action, ids, reason, ...(action === 'SET_TIER' ? { tierId: Number(tierId) } : {}) }));

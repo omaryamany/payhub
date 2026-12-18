@@ -16,7 +16,7 @@ export const REASON_AR: Record<DisputeReason, string> = {
 
 /**
  * الشكاوى على العمليات الناجحة:
- *  - الوكيل (من التطبيق) أو الموظف (نيابة عنه) بيفتحها
+ *  - التاجر (من التطبيق) أو الموظف (نيابة عنه) بيفتحها
  *  - موظف بيستلمها ويحقق، ويقفلها: رد مبلغ / من غير إجراء / رفض
  *  - رد المبلغ = طلب تسوية محفظة بموافقة موظف تاني (Maker-Checker). أول ما يتوافق عليه
  *    الشكوى بتتقفل تلقائي، ولو اترفض بترجع "تحت التحقيق"
@@ -36,7 +36,7 @@ export class DisputesService {
   ) {
     const tx = await this.database.db.selectFrom('transactions').select(['id', 'agent_id', 'status', 'created_at'])
       .where('public_ref', '=', input.ref.trim().toUpperCase()).executeTakeFirst();
-    // الوكيل يفتح على عملياته هو بس — ونفس الرد لو العملية مش بتاعته (ما نكشفش وجودها)
+    // التاجر يفتح على عملياته هو بس — ونفس الرد لو العملية مش بتاعته (ما نكشفش وجودها)
     if (!tx || (by.type === 'AGENT' && tx.agent_id !== by.id)) throw Errors.notFound('TRANSACTION');
     if (tx.status !== 'SUCCESS') {
       throw Errors.badRequest('DISPUTE_NOT_ALLOWED', tx.status === 'FAILED'
@@ -137,7 +137,7 @@ export class DisputesService {
 
   /**
    * قفل الشكوى:
-   *  REFUND    → طلب تسوية CREDIT للوكيل (بالمبلغ المحدد، بحد أقصى المبلغ + الرسوم) — بيستنى موافقة موظف تاني
+   *  REFUND    → طلب تسوية CREDIT للتاجر (بالمبلغ المحدد، بحد أقصى المبلغ + الرسوم) — بيستنى موافقة موظف تاني
    *  NO_ACTION → اتحلت من غير فلوس (مثلًا الرصيد وصل فعلًا بعد التأكد من المزود)
    *  REJECT    → الشكوى مرفوضة
    */
@@ -190,7 +190,7 @@ export class DisputesService {
     return {
       items: rows.map((r) => ({
         id: r.id, ref: r.public_ref, service: r.service, amount: Number(r.amount), reason: r.reason, description: r.description,
-        // الوكيل بيشوف 3 حالات بس
+        // التاجر بيشوف 3 حالات بس
         status: r.status === 'RESOLVED' ? 'RESOLVED' : r.status === 'REJECTED' ? 'REJECTED' : 'IN_PROGRESS',
         refunded: r.outcome === 'REFUND', note: r.status === 'RESOLVED' || r.status === 'REJECTED' ? r.resolution_note : null,
         createdAt: r.created_at, resolvedAt: r.resolved_at,

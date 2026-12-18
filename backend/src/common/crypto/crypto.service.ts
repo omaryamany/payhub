@@ -91,7 +91,7 @@ export class CryptoService {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  /** التحقق من توقيع Ed25519 من جهاز الوكيل */
+  /** التحقق من توقيع Ed25519 من جهاز التاجر */
   verifyEd25519(publicKeyB64url: string, message: Buffer, signatureB64: string): boolean {
     try {
       const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: publicKeyB64url }, format: 'jwk' });

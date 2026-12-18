@@ -246,7 +246,7 @@ export function ServicesPage() {
           {tree.ordered.map(({ c, depth }) => (
             <div key={c.id} className="cat-row" {...drag.bind('categories', c.parent_id ?? 0, siblings(c), c.id)}>
               <button className={`cat-node${selected === c.id ? ' on' : ''}${c.is_active ? '' : ' off'}`}
-                style={{ paddingInlineStart: 10 + (depth - 1) * 18 }} onClick={() => select(c.id)} title={c.is_active ? undefined : 'مخفي عن الوكلاء'}>
+                style={{ paddingInlineStart: 10 + (depth - 1) * 18 }} onClick={() => select(c.id)} title={c.is_active ? undefined : 'مخفي عن التجار'}>
                 <Icon name={depth === 1 ? 'folder' : 'chevron'} size={depth === 1 ? 16 : 12} />
                 <span className="cat-name">{c.name_ar}</span>
                 <span className="cat-count">{count(totalIn(c.id))}</span>
@@ -338,7 +338,7 @@ function ServiceCard({ s, tree, showPath, manage, busy, drag, arrange, siblings,
     s.providers.length === 0 && 'مش مربوطة بأي مزود',
     s.providers.length > 0 && activeRoutes.length === 0 && 'كل المزودين موقوفين',
     s.pricing === 'PRODUCTS' && activeProducts.length === 0 && 'مفيش فئات شغالة',
-    s.tiers.length === 0 && 'مفيش عمولة وكلاء متحددة',
+    s.tiers.length === 0 && 'مفيش عمولة تجار متحددة',
   ].filter(Boolean) as string[];
   const hidden = s.status === 'ACTIVE' && problems.slice(0, 3).length > 0 && (activeRoutes.length === 0 || (s.pricing === 'PRODUCTS' && activeProducts.length === 0));
 
@@ -368,7 +368,7 @@ function ServiceCard({ s, tree, showPath, manage, busy, drag, arrange, siblings,
         )}
       </header>
 
-      {hidden && <div className="alert warn small"><Icon name="alert" /><span>الخدمة شغالة بس مش ظاهرة للوكلاء: {problems.join('، ')}</span></div>}
+      {hidden && <div className="alert warn small"><Icon name="alert" /><span>الخدمة شغالة بس مش ظاهرة للتجار: {problems.join('، ')}</span></div>}
       {!hidden && problems.length > 0 && <p className="svc-note"><Icon name="info" size={15} />{problems.join(' · ')}</p>}
 
       <div className="svc-grid">
@@ -395,7 +395,7 @@ function ServiceCard({ s, tree, showPath, manage, busy, drag, arrange, siblings,
           {manage && <button className="link small" onClick={() => onRoute()}>+ ربط مزود</button>}
         </div>
         <div>
-          <span className="svc-label">عمولة الوكيل</span>
+          <span className="svc-label">عمولة التاجر</span>
           {s.tiers.map((t) => (
             <div key={t.tier_id} className="svc-line">
               {t.tier}: <strong>{commission(t.agent_bp, t.agent_fixed)}</strong>
@@ -489,18 +489,18 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Se
           <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} /></Field>
           <Field label="القسم"><CategorySelect tree={tree} value={f.categoryId} onChange={(v) => setF({ ...f, categoryId: v })} /></Field>
-          <div className="span-2"><Field label="وصف قصير (اختياري)" hint="بيظهر للوكيل تحت اسم الخدمة"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
+          <div className="span-2"><Field label="وصف قصير (اختياري)" hint="بيظهر للتاجر تحت اسم الخدمة"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
         </div>
 
         <fieldset className="choices">
           <legend>طريقة التسعير</legend>
           <label className="choice">
             <input type="radio" name="pricing" checked={!products} disabled={f.kind === 'VOUCHER'} onChange={() => setF({ ...f, pricing: 'RANGE' })} />
-            <span><strong>مبلغ مفتوح</strong><small>الوكيل بيكتب المبلغ بين حدين (شحن رصيد، فواتير)</small></span>
+            <span><strong>مبلغ مفتوح</strong><small>التاجر بيكتب المبلغ بين حدين (شحن رصيد، فواتير)</small></span>
           </label>
           <label className="choice">
             <input type="radio" name="pricing" checked={products} disabled={f.kind === 'BILL'} onChange={() => setF({ ...f, pricing: 'PRODUCTS', requiresInquiry: false })} />
-            <span><strong>فئات ثابتة</strong><small>الوكيل بيختار من قايمة (كارت 10/25/50، باقة شهرية…)</small></span>
+            <span><strong>فئات ثابتة</strong><small>التاجر بيختار من قايمة (كارت 10/25/50، باقة شهرية…)</small></span>
           </label>
         </fieldset>
 
@@ -562,7 +562,7 @@ function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onCl
       }}>
         <div className="form-grid">
           {!p && <Field label="كود الفئة" hint="مثلًا VF_25 — مش هيتغير"><input dir="ltr" required value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>}
-          <Field label="السعر (ج)" hint="اللي بيتخصم من محفظة الوكيل"><input dir="ltr" inputMode="decimal" required value={f.price} onChange={set('price')} /></Field>
+          <Field label="السعر (ج)" hint="اللي بيتخصم من محفظة التاجر"><input dir="ltr" inputMode="decimal" required value={f.price} onChange={set('price')} /></Field>
           <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} placeholder="كارت 25 ج" /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} placeholder="25 EGP card" /></Field>
           <div className="span-2"><Field label="تفاصيل (اختياري)" hint="مثلًا: 4 جيجا • صلاحية 30 يوم"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
@@ -570,7 +570,7 @@ function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onCl
         {price > 0 && route && (
           <p className="muted small">
             على السعر ده: عمولتنا من {route.provider} {money(Math.floor(price * route.commission_bp / 10_000) + route.commission_fixed)}
-            {tier && <> · عمولة الوكيل ({tier.tier}) {money(Math.floor(price * tier.agent_bp / 10_000) + tier.agent_fixed)}</>}
+            {tier && <> · عمولة التاجر ({tier.tier}) {money(Math.floor(price * tier.agent_bp / 10_000) + tier.agent_fixed)}</>}
           </p>
         )}
         {s.providers.length > 0 && (
@@ -632,7 +632,7 @@ function RouteModal({ s, r, onClose, onDone }: { s: Service; r?: Route; onClose:
           <Field label="الأولوية" hint="الأقل بيتجرب الأول، والباقي احتياطي"><input dir="ltr" inputMode="numeric" value={priority} onChange={(e) => setPriority(e.target.value)} /></Field>
         </div>
         <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> الربط شغال</label>
-        {maxTier > 0 && <p className="muted small">أعلى عمولة شريحة وكلاء على الخدمة دي: {pct(maxTier)} — عمولتنا لازم تبقى أكبر منها أو مساوية.</p>}
+        {maxTier > 0 && <p className="muted small">أعلى عمولة شريحة تجار على الخدمة دي: {pct(maxTier)} — عمولتنا لازم تبقى أكبر منها أو مساوية.</p>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>حفظ</button>
       </form>
@@ -650,7 +650,7 @@ function TierModal({ s, tierId, onClose, onDone }: { s: Service; tierId?: number
   const { busy, error, run } = useAction();
   const available = tiers.data?.filter((x) => x.id === tierId || !s.tiers.some((y) => y.tier_id === x.id)) ?? [];
   return (
-    <Modal title={`عمولة الوكيل — ${s.name_ar}`} onClose={onClose}>
+    <Modal title={`عمولة التاجر — ${s.name_ar}`} onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
@@ -725,7 +725,7 @@ function CategoryModal({ c, parentId, tree, onClose, onDone, onLogo }: { c?: Cat
           </Field>
         </div>
         {c && <Field label="اللوجو"><LogoField owner="categories" id={c.id} logo={c.logo} onChanged={onLogo} /></Field>}
-        {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للوكلاء (إخفاؤه بيخفي كل اللي جواه)</label>}
+        {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للتجار (إخفاؤه بيخفي كل اللي جواه)</label>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>حفظ</button>
       </form>

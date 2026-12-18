@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/session.dart';
 import '../theme.dart';
 import 'auth_screens.dart';
+import 'image_pick.dart';
 import 'widgets.dart';
 
 /// محافظات مصر — لازم تطابق EGYPT_GOVERNORATES في السيرفر
@@ -49,6 +50,8 @@ class _SignupScreenState extends State<SignupScreen> {
   String? _gov;
   bool _agree = false;
   bool _tried = false;
+  PickedImage? _idFront;
+  PickedImage? _idBack;
 
   String? _agentCode;
 
@@ -112,6 +115,7 @@ class _SignupScreenState extends State<SignupScreen> {
   Future<void> _submit() async {
     if (!_tried) setState(() => _tried = true);
     if (!_form.currentState!.validate()) return;
+    if (_idFront == null || _idBack == null) return showErrorText(context, 'صوّر البطاقة وش وضهر');
     if (!_agree) return showErrorText(context, 'لازم توافق على الإقرار الأول');
     await _run(() async {
       try {
@@ -124,6 +128,8 @@ class _SignupScreenState extends State<SignupScreen> {
           'governorate': _gov,
           'city': _city.text.trim(),
           if (_address.text.trim().isNotEmpty) 'address': _address.text.trim(),
+          'idFront': _idFront!.base64,
+          'idBack': _idBack!.base64,
         });
         _agentCode = r['code'] as String?;
         _token = null;
@@ -236,7 +242,7 @@ class _SignupScreenState extends State<SignupScreen> {
           const SizedBox(height: 20),
           const AuthTip(icon: Icons.chat_outlined, text: 'الكود هيوصلك رسالة واتساب على الرقم ده. الرقم ده هو اللي هتدخل بيه بعد كده.'),
           const SizedBox(height: 8),
-          const AuthTip(icon: Icons.badge_outlined, text: 'جهّز الرقم القومي لصاحب المحل وعنوان المحل.'),
+          const AuthTip(icon: Icons.badge_outlined, text: 'جهّز بطاقة صاحب المحل (هتصورها وش وضهر) وعنوان المحل.'),
         ]),
       );
 
@@ -339,13 +345,54 @@ class _SignupScreenState extends State<SignupScreen> {
             minLines: 1,
             decoration: const InputDecoration(labelText: 'عنوان المحل (اختياري)', prefixIcon: Icon(Icons.place_outlined), counterText: ''),
           ),
+          const SizedBox(height: 16),
+          const Text('صورة البطاقة', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+          const SizedBox(height: 2),
+          const Text('صوّر بطاقة الرقم القومي لصاحب المحل — الوش والضهر، والبيانات كلها واضحة.', style: TextStyle(fontSize: 12.5, color: AppColors.text2, height: 1.5)),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: ImageSlot(
+                label: 'وش البطاقة',
+                hint: 'الصورة والاسم',
+                image: _idFront,
+                error: _tried && _idFront == null,
+                onPick: _busy ? null : () async {
+                  final img = await pickImage(context, title: 'صورة وش البطاقة');
+                  if (img != null && mounted) setState(() => _idFront = img);
+                },
+                onClear: _busy ? null : () => setState(() => _idFront = null),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: ImageSlot(
+                label: 'ضهر البطاقة',
+                hint: 'العنوان والمهنة',
+                icon: Icons.flip_rounded,
+                image: _idBack,
+                error: _tried && _idBack == null,
+                onPick: _busy ? null : () async {
+                  final img = await pickImage(context, title: 'صورة ضهر البطاقة');
+                  if (img != null && mounted) setState(() => _idBack = img);
+                },
+                onClear: _busy ? null : () => setState(() => _idBack = null),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          const Row(children: [
+            Icon(Icons.lock_outline_rounded, size: 14, color: AppColors.text2),
+            SizedBox(width: 4),
+            Expanded(child: Text('الصور بتتشفر ومحدش بيشوفها غير موظف المراجعة.', style: TextStyle(fontSize: 12, color: AppColors.text2))),
+          ]),
           const SizedBox(height: 8),
           CheckboxListTile(
             value: _agree,
             onChanged: (v) => setState(() => _agree = v ?? false),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('أقر إن البيانات دي صحيحة وخاصة بيا، وموافق إن الشركة تراجعها وتطلب صورة البطاقة لو احتاجت.', style: TextStyle(fontSize: 13, height: 1.5)),
+            title: const Text('أقر إن البيانات وصور البطاقة دي صحيحة وخاصة بيا، وموافق إن الشركة تراجعها قبل تفعيل الحساب.', style: TextStyle(fontSize: 13, height: 1.5)),
           ),
           const SizedBox(height: 12),
           LoadingButton(label: 'ابعت الطلب', icon: Icons.check_rounded, busy: _busy, onPressed: _submit),
@@ -374,9 +421,9 @@ class _SignupScreenState extends State<SignupScreen> {
             style: const TextStyle(color: AppColors.text2),
           ),
         const SizedBox(height: 20),
-        const AuthTip(icon: Icons.fact_check_outlined, text: 'فريقنا هيراجع بياناتك، وممكن نكلمك نطلب صورة البطاقة.'),
+        const AuthTip(icon: Icons.fact_check_outlined, text: 'فريقنا هيراجع بياناتك وصور البطاقة، وممكن نكلمك لو محتاجين حاجة.'),
         const SizedBox(height: 8),
-        const AuthTip(icon: Icons.chat_outlined, text: 'أول ما الحساب يتفعل هيوصلك واتساب بكلمة سر مؤقتة. ادخل بيها برقم موبايلك، وبعدها هتختار كلمة سر جديدة ورقم سري للعمليات.'),
+        const AuthTip(icon: Icons.chat_outlined, text: 'أول ما الحساب يتفعل هيوصلك واتساب بكلمة سر مؤقتة. ادخل بيها برقم موبايلك، وبعدها هتختار كلمة سر جديدة.'),
         const SizedBox(height: 24),
         FilledButton(onPressed: () => Navigator.pop(context), child: const Text('رجوع لتسجيل الدخول')),
       ]);

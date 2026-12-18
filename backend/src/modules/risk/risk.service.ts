@@ -20,7 +20,7 @@ export interface RiskInput {
 export interface RiskHit { code: string; action: RiskAction; detail: string }
 export interface RiskVerdict { block: RiskHit | null; flags: RiskHit[] }
 
-/** رفض بسبب قاعدة مخاطر — الرسالة للوكيل عامة ومن غير تفاصيل القاعدة */
+/** رفض بسبب قاعدة مخاطر — الرسالة للتاجر عامة ومن غير تفاصيل القاعدة */
 export class RiskBlockedError extends AppError {
   constructor(readonly hit: RiskHit) {
     super(422, 'RISK_BLOCKED', hit.code === 'DUPLICATE_PAYMENT'
@@ -32,8 +32,8 @@ export class RiskBlockedError extends AppError {
 /**
  * مكافحة الاحتيال قبل حجز أي مبلغ:
  *  - قايمة الأرقام الممنوعة
- *  - قواعد بحدود قابلة للتعديل (سرعة الوكيل، سرعة الرقم، إجمالي مبالغ الرقم، التكرار، المبلغ الكبير)
- * بيتنادى جوه transaction الحجز بعد قفل صف الوكيل، فعدّاد عمليات الوكيل دقيق حتى مع الطلبات المتزامنة.
+ *  - قواعد بحدود قابلة للتعديل (سرعة التاجر، سرعة الرقم، إجمالي مبالغ الرقم، التكرار، المبلغ الكبير)
+ * بيتنادى جوه transaction الحجز بعد قفل صف التاجر، فعدّاد عمليات التاجر دقيق حتى مع الطلبات المتزامنة.
  */
 @Injectable()
 export class RiskService {
@@ -72,7 +72,7 @@ export class RiskService {
       }
       case 'AGENT_VELOCITY': {
         const r = await base().select((eb) => eb.fn.countAll<number>().as('n')).where('agent_id', '=', i.agentId).executeTakeFirstOrThrow();
-        return maxCount != null && Number(r.n) >= maxCount ? `${Number(r.n)} عملية من الوكيل خلال ${windowMin} دقيقة` : null;
+        return maxCount != null && Number(r.n) >= maxCount ? `${Number(r.n)} عملية من التاجر خلال ${windowMin} دقيقة` : null;
       }
       case 'ACCOUNT_VELOCITY': {
         const r = await base().select((eb) => eb.fn.countAll<number>().as('n')).where('billing_account_hash', '=', i.accountHash).executeTakeFirstOrThrow();

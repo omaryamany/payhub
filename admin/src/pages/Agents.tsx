@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { download, get, patch, post, qs } from '../api/client';
 import { AdjustmentModal } from './Finance';
-import { AgentCreditCard, AgentDocumentsCard, AgentServicesCard, BulkModal, TiersModal } from './AgentControls';
+import { AgentCreditCard, AgentDocumentsCard, AgentServicesCard, BulkModal, TiersModal, readBase64 } from './AgentControls';
 import { useAuth } from '../auth/AuthContext';
 import {
   Badge, Card, Empty, ErrorBox, Field, Modal, PageHeader, Pager, date, money, toPiasters, useAction, useLoad,
@@ -38,13 +38,13 @@ export function AgentsPage() {
 
   return (
     <>
-      <PageHeader title="الوكلاء" subtitle="المحلات ونقاط البيع" actions={<>
+      <PageHeader title="التجار" subtitle="المحلات ونقاط البيع" actions={<>
         <button className="btn" onClick={() => setTiers(true)}>شرائح العمولة</button>
-        {can('agents.create') && <button className="btn primary" onClick={() => setCreating(true)}>+ وكيل جديد</button>}
+        {can('agents.create') && <button className="btn primary" onClick={() => setCreating(true)}>+ تاجر جديد</button>}
       </>} />
       <Card>
         <form className="filters" onSubmit={(e) => { e.preventDefault(); set('search', search); }}>
-          <input placeholder="بحث: اسم المحل، كود الوكيل، الموبايل، أو الرقم القومي" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input placeholder="بحث: اسم المحل، كود التاجر، الموبايل، أو الرقم القومي" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select value={status} onChange={(e) => set('status', e.target.value)}>
             <option value="">كل الحالات</option>
             <option value="PENDING_KYC">في انتظار المراجعة</option>
@@ -121,7 +121,7 @@ function CreateAgentModal({ onClose, onCreated }: { onClose: () => void; onCreat
   };
 
   return (
-    <Modal title="تسجيل وكيل جديد" onClose={onClose}>
+    <Modal title="تسجيل تاجر جديد" onClose={onClose}>
       <form onSubmit={submit} className="form-grid">
         <Field label="اسم المحل"><input required value={f.shopName} onChange={on('shopName')} /></Field>
         <Field label="اسم صاحب المحل (رباعي)"><input required value={f.ownerName} onChange={on('ownerName')} /></Field>
@@ -139,7 +139,7 @@ function CreateAgentModal({ onClose, onCreated }: { onClose: () => void; onCreat
         <Field label="الحد اليومي (ج)"><input required dir="ltr" inputMode="decimal" value={f.dailyLimit} onChange={on('dailyLimit')} /></Field>
         <Field label="حد العملية الواحدة (ج)"><input required dir="ltr" inputMode="decimal" value={f.perTxnLimit} onChange={on('perTxnLimit')} /></Field>
         <div className="span-2">
-          <p className="muted small">🔒 البيانات الشخصية بتتشفر قبل الحفظ. الوكيل هيتفعل بعد ما موظف تاني يراجع البيانات (KYC).</p>
+          <p className="muted small">🔒 البيانات الشخصية بتتشفر قبل الحفظ. التاجر هيتفعل بعد ما موظف تاني يراجع البيانات (KYC).</p>
           <ErrorBox error={error} />
           <button className="btn primary" disabled={busy}>حفظ</button>
         </div>
@@ -182,15 +182,15 @@ export function AgentDetailPage() {
     <>
       <PageHeader
         title={a.shop_name}
-        subtitle={`وكيل رقم ${a.code} — ${a.governorate}، ${a.city}`}
+        subtitle={`تاجر رقم ${a.code} — ${a.governorate}، ${a.city}`}
         actions={<>
           {a.status === 'PENDING_KYC' && can('agents.kyc') && (
             <button className="btn primary" disabled={act.busy} onClick={() => {
               const docs = a.counts.documents;
-              if (window.confirm(`${docs ? `فيه ${docs} مستند مرفوع.` : 'تنبيه: مفيش أي مستند مرفوع!'} راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للوكيل كلمة سر مؤقتة على رقمه (واتساب).`)) {
+              if (window.confirm(`${docs ? `فيه ${docs} مستند مرفوع.` : 'تنبيه: مفيش أي مستند مرفوع!'} راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للتاجر كلمة سر مؤقتة على رقمه (واتساب).`)) {
                 void act.run(async () => {
                   const r = await post<{ smsSent?: boolean }>(`/admin/agents/${a.id}/kyc-approve`);
-                  if (r?.smsSent === false) window.alert('الوكيل اتفعّل، لكن رسالة كلمة السر ما وصلتش. استخدم "إعادة تعيين كلمة السر" بعد ما تتأكد من الـ SMS.');
+                  if (r?.smsSent === false) window.alert('التاجر اتفعّل، لكن رسالة كلمة السر ما وصلتش. استخدم "إعادة تعيين كلمة السر" بعد ما تتأكد من الـ SMS.');
                   await reload();
                 });
               }
@@ -198,8 +198,8 @@ export function AgentDetailPage() {
           )}
           {a.status === 'ACTIVE' && can('topups.request') && <button className="btn" onClick={() => setModal('topup')}>طلب شحن محفظة</button>}
           {a.status !== 'CLOSED' && a.status !== 'PENDING_KYC' && can('adjustments.request') && <button className="btn" onClick={() => setModal('adjust')}>± تسوية</button>}
-          {a.status === 'ACTIVE' && can('agents.update') && <button className="btn danger" onClick={() => setStatus('SUSPENDED', 'إيقاف الوكيل هيخرجه من التطبيق فورًا. متأكد؟')}>إيقاف</button>}
-          {a.status === 'SUSPENDED' && can('agents.update') && <button className="btn" onClick={() => setStatus('ACTIVE', 'إعادة تفعيل الوكيل؟')}>إعادة تفعيل</button>}
+          {a.status === 'ACTIVE' && can('agents.update') && <button className="btn danger" onClick={() => setStatus('SUSPENDED', 'إيقاف التاجر هيخرجه من التطبيق فورًا. متأكد؟')}>إيقاف</button>}
+          {a.status === 'SUSPENDED' && can('agents.update') && <button className="btn" onClick={() => setStatus('ACTIVE', 'إعادة تفعيل التاجر؟')}>إعادة تفعيل</button>}
         </>}
       />
       <ErrorBox error={act.error} />
@@ -232,7 +232,7 @@ export function AgentDetailPage() {
           </dl>
           {a.status === 'ACTIVE' && can('agents.update') && (
             <button className="btn ghost sm" onClick={() => {
-              if (window.confirm('هيتبعت للوكيل كلمة سر مؤقتة جديدة، والرقم السري هيتمسح، وهيخرج من كل الأجهزة. متأكد؟')) {
+              if (window.confirm('هيتبعت للتاجر كلمة سر مؤقتة جديدة، والرقم السري هيتمسح، وهيخرج من كل الأجهزة. متأكد؟')) {
                 void act.run(() => post(`/admin/agents/${a.id}/reset-credentials`));
               }
             }}>إعادة تعيين كلمة السر والـ PIN</button>
@@ -270,7 +270,7 @@ export function AgentDetailPage() {
       {stmt.data && (
         <Card title="كشف حساب المحفظة" actions={<div className="row-actions">
           {can('reports.export') && <button className="btn ghost sm" onClick={() => setModal('export')}>تصدير كشف حساب</button>}
-          <Link to={`/transactions?agentId=${a.id}`} className="btn ghost sm">عمليات الوكيل</Link>
+          <Link to={`/transactions?agentId=${a.id}`} className="btn ghost sm">عمليات التاجر</Link>
         </div>}>
           {stmt.data.items.length === 0 ? <Empty /> : (
             <table className="table compact">
@@ -294,7 +294,7 @@ export function AgentDetailPage() {
           onSubmit={async (reason) => { setPii(await post<Pii>(`/admin/agents/${a.id}/reveal`, { reason })); setModal(null); }} />
       )}
       {modal === 'revoke' && deviceToRevoke && (
-        <ReasonModal title="إلغاء الجهاز" hint="الوكيل هيخرج فورًا من الجهاز ده ومش هيقدر يستخدمه تاني" onClose={() => setModal(null)}
+        <ReasonModal title="إلغاء الجهاز" hint="التاجر هيخرج فورًا من الجهاز ده ومش هيقدر يستخدمه تاني" onClose={() => setModal(null)}
           onSubmit={async (reason) => { await post(`/admin/agents/devices/${deviceToRevoke}/revoke`, { reason }); setModal(null); await reload(); }} />
       )}
       {modal === 'limits' && <LimitsModal agent={a} onClose={() => setModal(null)} onSaved={() => { setModal(null); void reload(); }} />}
@@ -348,8 +348,9 @@ function LimitsModal({ agent, onClose, onSaved }: { agent: AgentDetail; onClose:
 
 export function TopupRequestModal({ agentId, onClose, onDone }: { agentId?: number; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState({ agentId: agentId ? String(agentId) : '', amount: '', method: 'BANK_TRANSFER', externalRef: '', notes: '' });
-  const { busy, error, run } = useAction();
+  const { busy, error, run, setError } = useAction();
   const [done, setDone] = useState(false);
+  const [receipt, setReceipt] = useState<File | null>(null);
   const on = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   if (done) {
     return (
@@ -360,15 +361,18 @@ export function TopupRequestModal({ agentId, onClose, onDone }: { agentId?: numb
     );
   }
   return (
-    <Modal title="طلب شحن محفظة وكيل" onClose={onClose}>
+    <Modal title="طلب شحن محفظة تاجر" onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
-          await post('/admin/topups', { agentId: Number(f.agentId), amount: toPiasters(f.amount), method: f.method, externalRef: f.externalRef, notes: f.notes || undefined });
+          await post('/admin/topups', {
+            agentId: Number(f.agentId), amount: toPiasters(f.amount), method: f.method, externalRef: f.externalRef, notes: f.notes || undefined,
+            receipt: receipt ? { fileName: receipt.name, contentBase64: await readBase64(receipt) } : undefined,
+          });
           setDone(true);
         });
       }}>
-        {!agentId && <Field label="رقم الوكيل الداخلي (ID)"><input required dir="ltr" inputMode="numeric" value={f.agentId} onChange={on('agentId')} /></Field>}
+        {!agentId && <Field label="رقم التاجر الداخلي (ID)"><input required dir="ltr" inputMode="numeric" value={f.agentId} onChange={on('agentId')} /></Field>}
         <Field label="المبلغ (ج)"><input required dir="ltr" inputMode="decimal" value={f.amount} onChange={on('amount')} /></Field>
         <Field label="طريقة الدفع">
           <select value={f.method} onChange={on('method')}>
@@ -378,6 +382,14 @@ export function TopupRequestModal({ agentId, onClose, onDone }: { agentId?: numb
         </Field>
         <Field label="رقم مرجع التحويل" hint="من إيصال البنك أو InstaPay — مينفعش يتكرر"><input required dir="ltr" value={f.externalRef} onChange={on('externalRef')} /></Field>
         <Field label="ملاحظات"><input value={f.notes} onChange={on('notes')} /></Field>
+        <Field label="إيصال الإيداع (اختياري)" hint="صورة أو PDF لحد 3 ميجا — بيتشفر ويظهر لموظف الموافقة">
+          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => {
+            const file = e.target.files?.[0] ?? null;
+            setError(null);
+            if (file && file.size > 3 * 1024 * 1024) { setReceipt(null); setError(new Error('أقصى حجم للإيصال 3 ميجا')); return; }
+            setReceipt(file);
+          }} />
+        </Field>
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>تسجيل الطلب</button>
       </form>

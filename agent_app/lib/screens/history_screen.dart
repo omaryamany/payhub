@@ -37,7 +37,7 @@ class TxTile extends StatelessWidget {
               Text(tx.serviceName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Row(children: [
-                Text(tx.account, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
+                Text(tx.account, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12.5, color: AppColors.text2, fontFeatures: tabular)),
                 const Text('  •  ', style: TextStyle(fontSize: 12.5, color: AppColors.text2)),
                 Text(timeText(tx.createdAt), style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
               ]),
@@ -49,6 +49,8 @@ class TxTile extends StatelessWidget {
               money(tx.total),
               style: TextStyle(
                 fontWeight: FontWeight.w700,
+                fontSize: 15,
+                fontFeatures: tabular,
                 color: failed ? AppColors.text2 : AppColors.text,
                 decoration: failed ? TextDecoration.lineThrough : null,
               ),
@@ -133,31 +135,19 @@ class _HistoryTabState extends State<HistoryTab> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('العمليات')),
+      appBar: const PageHeading(icon: Icons.history_rounded, title: 'السجل', subtitle: 'عمليات اليوم والأرشيف'),
       body: Column(children: [
-        SizedBox(
-          height: 48,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            children: [
-              for (final (value, label) in _filters)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: ChoiceChip(
-                    label: Text(label),
-                    selected: _status == value,
-                    showCheckmark: false,
-                    selectedColor: brand,
-                    labelStyle: TextStyle(color: _status == value ? Colors.white : AppColors.text, fontWeight: FontWeight.w600),
-                    onSelected: (_) {
-                      if (_status == value) return;
-                      _status = value;
-                      _more(reset: true);
-                    },
-                  ),
-                ),
-            ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: SegmentedTabs(
+            labels: [for (final (_, label) in _filters) label],
+            index: _filters.indexWhere((f) => f.$1 == _status),
+            onChanged: (i) {
+              final value = _filters[i].$1;
+              if (_status == value) return;
+              _status = value;
+              _more(reset: true);
+            },
           ),
         ),
         Expanded(
@@ -190,8 +180,8 @@ class _HistoryTabState extends State<HistoryTab> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
                       child: Row(children: [
-                        Expanded(child: Text(day, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.text2, fontSize: 13))),
-                        if (ok > 0) Text(money(ok), style: const TextStyle(color: AppColors.text2, fontSize: 12.5)),
+                        Expanded(child: Text(day, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13.5))),
+                        if (ok > 0) Text('ناجح ${money(ok)}', style: const TextStyle(color: AppColors.text2, fontSize: 12.5, fontWeight: FontWeight.w600, fontFeatures: tabular)),
                       ]),
                     ),
                     Panel(

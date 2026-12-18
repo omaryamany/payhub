@@ -18,8 +18,13 @@ class DemoBackend {
   var _favSeq = 0;
   final _lines = <Map<String, dynamic>>[];
   final _topups = <Map<String, dynamic>>[
-    {'amount': 1000000, 'method': 'INSTAPAY', 'externalRef': 'IP-88213', 'status': 'APPROVED', 'note': null, 'createdAt': _ago(const Duration(days: 3))},
-    {'amount': 500000, 'method': 'CASH_DEPOSIT', 'externalRef': 'CD-1092', 'status': 'APPROVED', 'note': null, 'createdAt': _ago(const Duration(days: 9))},
+    {'amount': 1000000, 'method': 'INSTAPAY', 'externalRef': 'IP-88213', 'status': 'APPROVED', 'note': null, 'hasReceipt': true, 'createdAt': _ago(const Duration(days: 3))},
+    {'amount': 500000, 'method': 'CASH_DEPOSIT', 'externalRef': 'CD-1092', 'status': 'APPROVED', 'note': null, 'hasReceipt': true, 'createdAt': _ago(const Duration(days: 9))},
+  ];
+
+  final _news = <Map<String, dynamic>>[
+    {'id': 2, 'title': 'عمولة أعلى على كروت WE', 'body': 'لحد آخر الشهر: عمولة كروت WE بقت 2.5% بدل 2.3%. بيع أكتر واكسب أكتر.', 'level': 'PROMO', 'at': _ago(const Duration(hours: 5)), 'read': false},
+    {'id': 1, 'title': 'صيانة مجدولة', 'body': 'خدمات فواتير الكهرباء هتقف من 2 لـ 4 الفجر يوم الجمعة للصيانة. باقي الخدمات شغالة عادي.', 'level': 'WARNING', 'at': _ago(const Duration(days: 1)), 'read': true},
   ];
 
   static String _ago(Duration d) => DateTime.now().subtract(d).toUtc().toIso8601String();
@@ -37,12 +42,21 @@ class DemoBackend {
         return {'signupToken': 'demo-signup-token-0000000000', 'expiresInSec': 1800};
       case ('POST', '/agent/v1/signup/complete'):
         return {'status': 'PENDING_KYC', 'code': '48213907'};
-      case ('POST', '/agent/v1/auth/logout' || '/agent/v1/auth/change-pin'):
+      case ('POST', '/agent/v1/auth/logout'):
         return {};
+      case ('POST', _) when p.startsWith('/agent/v1/announcements/'):
+        final id = int.parse(p.split('/')[4]);
+        for (final n in _news) {
+          if (n['id'] == id) n['read'] = true;
+        }
+        return {};
+      case ('GET', '/agent/v1/announcements'):
+        return {'items': _news, 'unread': _news.where((n) => n['read'] != true).length};
       case ('GET', '/agent/v1/me'):
         return {
           'code': 'A10042', 'shop_name': 'اليماني لخدمات المحمول', 'tier': 'ذهبي',
           'balance': _balance, 'daily_limit': 5000000, 'per_txn_limit': 1000000,
+          'credit_limit': 0, 'available': _balance, 'phone_last4': '4821', 'governorate': 'القاهرة', 'city': 'مدينة نصر',
         };
       case ('GET', '/agent/v1/catalog'):
         // نفس شكل رد السيرفر: items = الأقسام اللي فيها خدمات (مسطحة) + tree = الشجرة
@@ -63,7 +77,9 @@ class DemoBackend {
       case ('GET', '/agent/v1/topup-requests'):
         return {'items': _topups};
       case ('POST', '/agent/v1/topup-requests'):
-        _topups.insert(0, {...body!, 'status': 'PENDING', 'note': null, 'createdAt': _ago(Duration.zero)});
+        final receipt = body!['receipt'] as Map<String, dynamic>?;
+        if (receipt == null) throw ApiException(400, 'RECEIPT_REQUIRED', 'ارفق صورة إيصال الإيداع');
+        _topups.insert(0, {...body..remove('receipt'), 'status': 'PENDING', 'note': null, 'hasReceipt': true, 'createdAt': _ago(Duration.zero)});
         return {'ok': true};
       case ('GET', '/agent/v1/wallet/statement'):
         return {'items': _lines, 'nextBefore': null};
@@ -161,7 +177,7 @@ class DemoBackend {
   Map<String, dynamic> _pay(Map<String, dynamic> body) {
     final s = _service(body['serviceCode'] as String)!;
     final amount = (body['amount'] as num).toInt();
-    final fee = (s['fee'] as num).toInt();
+    final fee = _feeLines(s, amount).fold<int>(0, (a, l) => a + (l['amount'] as int));
     final c = s['commission'] as Map<String, dynamic>;
     final commission = amount * (c['bp'] as int) ~/ 10000 + (c['fixed'] as int);
     if (amount + fee > _balance) throw ApiException(400, 'INSUFFICIENT_BALANCE', 'رصيد المحفظة مش كفاية');
@@ -173,7 +189,8 @@ class DemoBackend {
 
   Map<String, dynamic> _record(Map<String, dynamic> s, String account, int amount,
       {Map<String, dynamic>? product, required DateTime at, int? commission, String status = 'SUCCESS'}) {
-    final fee = (s['fee'] as num).toInt();
+    final feeLines = _feeLines(s, amount);
+    final fee = feeLines.fold<int>(0, (a, l) => a + (l['amount'] as int));
     final c = s['commission'] as Map<String, dynamic>;
     final comm = status == 'SUCCESS' ? (commission ?? amount * (c['bp'] as int) ~/ 10000 + (c['fixed'] as int)) : 0;
     final ref = 'TX${at.millisecondsSinceEpoch.toRadixString(36).toUpperCase()}${_rnd.nextInt(900) + 100}';
@@ -186,6 +203,7 @@ class DemoBackend {
       'account': masked,
       'amount': amount,
       'fee': fee,
+      'feeLines': feeLines,
       'total': amount + fee,
       'commission': comm,
       'providerRef': status == 'SUCCESS' ? 'P${_rnd.nextInt(90000000) + 10000000}' : null,
@@ -264,6 +282,13 @@ class DemoBackend {
   // ------------------------------------------------------------------ الكتالوج
   static const _mobile = r'^01[0125][0-9]{8}$';
 
+  /// نفس معادلة السيرفر: لكل بند floor((amount*bp + 5000)/10000) + fixed
+  static List<Map<String, dynamic>> _feeLines(Map<String, dynamic> s, int amount) => [
+        for (final f in (s['fees'] as List).cast<Map<String, dynamic>>())
+          if ((amount * (f['bp'] as int) + 5000) ~/ 10000 + (f['fixed'] as int) > 0)
+            {'name': f['name'], 'kind': f['kind'], 'amount': (amount * (f['bp'] as int) + 5000) ~/ 10000 + (f['fixed'] as int)},
+      ];
+
   static Map<String, dynamic> _svc(String code, String name,
       {String kind = 'TOPUP', int bp = 0, int fixed = 0, int min = 500, int max = 500000, int fee = 0,
       bool inquiry = false, String label = 'رقم الموبايل', String regex = _mobile, List<(String, int)>? products}) {
@@ -272,6 +297,11 @@ class DemoBackend {
       'pricing': products == null ? 'AMOUNT' : 'PRODUCTS',
       'requiresInquiry': inquiry, 'inputLabel': label, 'inputRegex': regex,
       'minAmount': min, 'maxAmount': max, 'fee': fee,
+      'fees': [
+        if (fee > 0) {'name': 'رسوم الخدمة', 'kind': 'FEE', 'bp': 0, 'fixed': fee},
+        // مثال لضريبة بالنسبة على فواتير الكهرباء (عشان العرض يبين البنود)
+        if (code.endsWith('_ELEC')) {'name': 'ضريبة القيمة المضافة', 'kind': 'TAX', 'bp': 50, 'fixed': 0},
+      ],
       'commission': {'bp': bp, 'fixed': fixed},
       if (products != null)
         'products': [

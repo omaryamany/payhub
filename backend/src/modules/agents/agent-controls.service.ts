@@ -22,7 +22,8 @@ export type BulkAction = { action: 'SUSPEND' | 'ACTIVATE' } | { action: 'SET_TIE
 /** أقصى حجم للمستند الواحد بعد فك الـ base64 */
 export const MAX_DOCUMENT_BYTES = 3 * 1024 * 1024;
 const MAX_DOCUMENTS_PER_AGENT = 30;
-const DOC_FIELD = 'agent_documents.content';
+/** اسم الحقل في التشفير — نفسه لأي مستند تاجر مهما كان مين رفعه */
+export const DOC_FIELD = 'agent_documents.content';
 
 /**
  * نوع الملف بيتحدد من أول بايتات فيه، مش من الاسم ولا من اللي المتصفح بيقوله —
@@ -36,6 +37,25 @@ export function sniffDocumentType(buf: Buffer): 'application/pdf' | 'image/png' 
   return null;
 }
 
+/**
+ * فك ملف مرفوع base64 والتأكد منه: مقروء، مش فاضي، في حدود الحجم، ونوعه من محتواه.
+ * imagesOnly = صور بس (بطاقة، إيصال إيداع) من غير PDF.
+ */
+export function decodeUpload(base64: string, opts: { maxBytes: number; imagesOnly?: boolean; label?: string }) {
+  const label = opts.label ?? 'الملف';
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4 !== 0) throw Errors.badRequest('INVALID_FILE', `${label} مش مقروء`);
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length === 0) throw Errors.badRequest('INVALID_FILE', `${label} فاضي`);
+  if (bytes.length > opts.maxBytes) {
+    throw new AppError(413, 'FILE_TOO_LARGE', `${label} أكبر من ${Math.round(opts.maxBytes / 1024 / 1024)} ميجا — صغّره وجرّب تاني`);
+  }
+  const mime = sniffDocumentType(bytes);
+  if (!mime || (opts.imagesOnly && mime === 'application/pdf')) {
+    throw Errors.badRequest('UNSUPPORTED_FILE', opts.imagesOnly ? `${label} لازم يبقى صورة (JPG / PNG / WEBP)` : 'الملفات المسموحة: صور (JPG / PNG / WEBP) أو PDF');
+  }
+  return { bytes, mime };
+}
+
 /** اسم ملف آمن للتخزين والعرض: من غير مسارات ولا رموز تحكم */
 export function safeFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? 'file';
@@ -45,7 +65,7 @@ export function safeFileName(name: string): string {
 }
 
 const creditInUse = (used: number) =>
-  new AppError(409, 'CREDIT_IN_USE', 'الوكيل مستخدم من الآجل أكتر من الحد الجديد — لازم يسدد الأول', { used });
+  new AppError(409, 'CREDIT_IN_USE', 'التاجر مستخدم من الآجل أكتر من الحد الجديد — لازم يسدد الأول', { used });
 
 @Injectable()
 export class AgentControlsService {
@@ -62,11 +82,11 @@ export class AgentControlsService {
     return a;
   }
 
-  // ================================================================ الخدمات والعمولات لكل وكيل
+  // ================================================================ الخدمات والعمولات لكل تاجر
   /**
-   * كل خدمات الكتالوج من وجهة نظر وكيل واحد:
+   * كل خدمات الكتالوج من وجهة نظر تاجر واحد:
    * عمولة شريحته، العمولة الخاصة بيه (لو فيه)، وهل الخدمة مقفولة عليه،
-   * وأقل عمولة مزود (السقف اللي عمولة الوكيل ما تعدّيهوش).
+   * وأقل عمولة مزود (السقف اللي عمولة التاجر ما تعدّيهوش).
    */
   async services(agentId: number) {
     const agent = await this.assertAgent(agentId);
@@ -113,7 +133,7 @@ export class AgentControlsService {
 
       for (const it of items) {
         if (it.commission) {
-          // نفس قاعدة عمولة الشريحة: عمولة الوكيل ما تعدّيش عمولة أي مزود شغال للخدمة
+          // نفس قاعدة عمولة الشريحة: عمولة التاجر ما تعدّيش عمولة أي مزود شغال للخدمة
           const tooHigh = routes.filter((r) => r.service_id === it.serviceId)
             .some((r) => it.commission!.bp > r.commission_bp || it.commission!.fixed > Number(r.commission_fixed));
           if (tooHigh) throw Errors.badRequest('COMMISSION_TOO_HIGH', 'العمولة الخاصة أعلى من عمولة المزود للخدمة', { serviceId: it.serviceId });
@@ -141,32 +161,26 @@ export class AgentControlsService {
   async listDocuments(agentId: number) {
     await this.assertAgent(agentId);
     const rows = await this.database.db.selectFrom('agent_documents as d')
-      .innerJoin('admin_users as u', 'u.id', 'd.uploaded_by')
+      .leftJoin('admin_users as u', 'u.id', 'd.uploaded_by')
       .leftJoin('admin_users as x', 'x.id', 'd.deleted_by')
       .select(['d.id', 'd.kind', 'd.file_name', 'd.mime', 'd.size_bytes', 'd.created_at', 'u.full_name as uploaded_by',
         'd.deleted_at', 'x.full_name as deleted_by', 'd.delete_reason'])
       .where('d.agent_id', '=', agentId).orderBy('d.id', 'desc').execute();
-    return { items: rows.map((r) => ({ ...r, deleted: r.deleted_at != null })) };
+    // من غير موظف = التاجر رفعه بنفسه من التطبيق وقت التسجيل
+    return { items: rows.map((r) => ({ ...r, uploaded_by: r.uploaded_by ?? 'التاجر (من التطبيق)', by_agent: r.uploaded_by == null, deleted: r.deleted_at != null })) };
   }
 
   async uploadDocument(adminId: number, agentId: number, input: { kind: DocumentKind; fileName: string; contentBase64: string }, meta: RequestMeta) {
     const agent = await this.assertAgent(agentId);
     if (agent.status === 'CLOSED') throw Errors.conflict('CLOSED', 'الحساب مقفول نهائيًا');
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(input.contentBase64) || input.contentBase64.length % 4 !== 0) {
-      throw Errors.badRequest('INVALID_FILE', 'الملف مش مقروء');
-    }
-    const bytes = Buffer.from(input.contentBase64, 'base64');
-    if (bytes.length === 0) throw Errors.badRequest('INVALID_FILE', 'الملف فاضي');
-    if (bytes.length > MAX_DOCUMENT_BYTES) throw new AppError(413, 'FILE_TOO_LARGE', 'أقصى حجم للملف 3 ميجا');
-    const mime = sniffDocumentType(bytes);
-    if (!mime) throw Errors.badRequest('UNSUPPORTED_FILE', 'الملفات المسموحة: صور (JPG / PNG / WEBP) أو PDF');
+    const { bytes, mime } = decodeUpload(input.contentBase64, { maxBytes: MAX_DOCUMENT_BYTES });
 
     return this.database.tx(async (trx) => {
-      // قفل صف الوكيل عشان العدّ يبقى مظبوط لو اترفع ملفين في نفس اللحظة
+      // قفل صف التاجر عشان العدّ يبقى مظبوط لو اترفع ملفين في نفس اللحظة
       await trx.selectFrom('agents').select('id').where('id', '=', agentId).forUpdate().executeTakeFirstOrThrow();
       const c = await trx.selectFrom('agent_documents').select((eb) => eb.fn.countAll<number>().as('n'))
         .where('agent_id', '=', agentId).where('deleted_at', 'is', null).executeTakeFirstOrThrow();
-      if (Number(c.n) >= MAX_DOCUMENTS_PER_AGENT) throw Errors.conflict('TOO_MANY_DOCUMENTS', `أقصى عدد مستندات للوكيل ${MAX_DOCUMENTS_PER_AGENT}`);
+      if (Number(c.n) >= MAX_DOCUMENTS_PER_AGENT) throw Errors.conflict('TOO_MANY_DOCUMENTS', `أقصى عدد مستندات للتاجر ${MAX_DOCUMENTS_PER_AGENT}`);
       const r = await trx.insertInto('agent_documents').values({
         agent_id: agentId, kind: input.kind, file_name: safeFileName(input.fileName), mime, size_bytes: bytes.length,
         sha256: this.crypto.sha256(bytes), content_enc: this.crypto.encryptBytes(bytes, DOC_FIELD), uploaded_by: adminId,
@@ -237,9 +251,9 @@ export class AgentControlsService {
       return await this.database.tx(async (trx) => {
         const a = await trx.selectFrom('agents').select(['status']).where('id', '=', agentId).forUpdate().executeTakeFirst();
         if (!a) throw Errors.notFound('AGENT');
-        if (a.status !== 'ACTIVE' && a.status !== 'SUSPENDED') throw Errors.conflict('NOT_ACTIVE', 'الآجل للوكلاء المفعّلين بس');
+        if (a.status !== 'ACTIVE' && a.status !== 'SUSPENDED') throw Errors.conflict('NOT_ACTIVE', 'الآجل للتجار المفعّلين بس');
         const pending = await trx.selectFrom('agent_credit_changes').select('id').where('agent_id', '=', agentId).where('status', '=', 'PENDING').executeTakeFirst();
-        if (pending) throw Errors.conflict('CREDIT_PENDING', 'فيه طلب تغيير آجل مستني موافقة لنفس الوكيل');
+        if (pending) throw Errors.conflict('CREDIT_PENDING', 'فيه طلب تغيير آجل مستني موافقة لنفس التاجر');
         const w = await trx.selectFrom('ledger_accounts').select(['overdraft_limit', 'balance']).where('code', '=', agentWalletCode(agentId)).executeTakeFirstOrThrow();
         const oldLimit = Number(w.overdraft_limit);
         if (oldLimit === newLimit) throw Errors.badRequest('NO_CHANGE', 'الحد الجديد زي الحالي');
@@ -252,7 +266,7 @@ export class AgentControlsService {
         return { id, status: 'PENDING' as const };
       });
     } catch (e) {
-      if (isDuplicateKey(e)) throw Errors.conflict('CREDIT_PENDING', 'فيه طلب تغيير آجل مستني موافقة لنفس الوكيل');
+      if (isDuplicateKey(e)) throw Errors.conflict('CREDIT_PENDING', 'فيه طلب تغيير آجل مستني موافقة لنفس التاجر');
       throw e;
     }
   }
@@ -267,11 +281,11 @@ export class AgentControlsService {
 
       if (approve) {
         const a = await trx.selectFrom('agents').select('status').where('id', '=', c.agent_id).forUpdate().executeTakeFirstOrThrow();
-        if (a.status === 'CLOSED' || a.status === 'PENDING_KYC') throw Errors.conflict('NOT_ACTIVE', 'الوكيل مش مفعّل');
+        if (a.status === 'CLOSED' || a.status === 'PENDING_KYC') throw Errors.conflict('NOT_ACTIVE', 'التاجر مش مفعّل');
         const w = await trx.selectFrom('ledger_accounts').select(['id', 'overdraft_limit', 'balance']).where('code', '=', agentWalletCode(c.agent_id)).forUpdate().executeTakeFirstOrThrow();
         // الحد اتغير من وقت الطلب؟ يبقى الطلب مبني على بيانات قديمة
         if (Number(w.overdraft_limit) !== Number(c.old_limit)) throw Errors.conflict('STALE_REQUEST', 'حد الآجل اتغير بعد الطلب ده — اعمل طلب جديد');
-        // الوكيل ممكن يكون استخدم من الآجل بعد الطلب: الحد الجديد ما ينفعش يبقى أقل من المستخدم
+        // التاجر ممكن يكون استخدم من الآجل بعد الطلب: الحد الجديد ما ينفعش يبقى أقل من المستخدم
         if (Number(w.balance) + Number(c.new_limit) < 0) throw creditInUse(-Number(w.balance));
         await trx.updateTable('ledger_accounts').set({ overdraft_limit: Number(c.new_limit) }).where('id', '=', w.id).execute();
       }
@@ -300,8 +314,8 @@ export class AgentControlsService {
 
   // ================================================================ إجراءات جماعية
   /**
-   * إيقاف / تفعيل / تغيير شريحة لمجموعة وكلاء. كل وكيل بيتنفذ لوحده (وبيتسجل لوحده)،
-   * والنتيجة بتقول مين اتنفذ ومين لأ وليه — وكيل واحد فيه مشكلة ما يوقفش الباقي.
+   * إيقاف / تفعيل / تغيير شريحة لمجموعة تجار. كل تاجر بيتنفذ لوحده (وبيتسجل لوحده)،
+   * والنتيجة بتقول مين اتنفذ ومين لأ وليه — تاجر واحد فيه مشكلة ما يوقفش الباقي.
    */
   async bulk(adminId: number, agentIds: number[], op: BulkAction, reason: string, meta: RequestMeta) {
     const ids = [...new Set(agentIds)];
@@ -314,7 +328,7 @@ export class AgentControlsService {
     const results: { id: number; ok: boolean; code?: string; message?: string }[] = [];
     for (const id of ids) {
       const a = byId.get(id);
-      if (!a) { results.push({ id, ok: false, code: 'NOT_FOUND', message: 'الوكيل مش موجود' }); continue; }
+      if (!a) { results.push({ id, ok: false, code: 'NOT_FOUND', message: 'التاجر مش موجود' }); continue; }
       // اللي حالته أصلًا زي المطلوب بيتعدّى من غير ما يتسجل تعديل فاضي
       if ((op.action === 'SUSPEND' && a.status === 'SUSPENDED') || (op.action === 'ACTIVATE' && a.status === 'ACTIVE')
         || (op.action === 'SET_TIER' && a.tier_id === op.tierId)) {
@@ -322,7 +336,7 @@ export class AgentControlsService {
         continue;
       }
       if (op.action === 'ACTIVATE' && a.status !== 'SUSPENDED') {
-        results.push({ id, ok: false, code: 'NOT_SUSPENDED', message: 'التفعيل الجماعي للوكلاء الموقوفين بس' });
+        results.push({ id, ok: false, code: 'NOT_SUSPENDED', message: 'التفعيل الجماعي للتجار الموقوفين بس' });
         continue;
       }
       try {

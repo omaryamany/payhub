@@ -162,7 +162,7 @@ export class PaymentsService {
     const route = forcedProviderId ? candidates.find((c) => c.providerId === forcedProviderId) : candidates[0];
     if (!route) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا، حاول بعد شوية');
 
-    // العمولة الخاصة بالوكيل (لو متسجلة) بتغلب عمولة شريحته
+    // العمولة الخاصة بالتاجر (لو متسجلة) بتغلب عمولة شريحته
     const tierCommission = access.custom ?? await this.database.db
       .selectFrom('tier_commissions as tc')
       .innerJoin('agents as a', 'a.tier_id', 'tc.tier_id')
@@ -192,7 +192,7 @@ export class PaymentsService {
       agentId: agent.id, serviceId: service.id, accountHash, accountMasked: mask(input.billingAccount), amount,
     };
 
-    // ---------- الخطوة 1: فحص المخاطر + حجز المبلغ من محفظة الوكيل (transaction واحدة)
+    // ---------- الخطوة 1: فحص المخاطر + حجز المبلغ من محفظة التاجر (transaction واحدة)
     let txId: number;
     const publicRef = newPublicRef();
     try {
@@ -216,7 +216,7 @@ export class PaymentsService {
           throw Errors.badRequest('LIMIT_DAILY', 'تم تجاوز الحد اليومي');
         }
 
-        // صف الوكيل مقفول هنا، فعدّادات القواعد دقيقة حتى لو جاله طلبين في نفس اللحظة
+        // صف التاجر مقفول هنا، فعدّادات القواعد دقيقة حتى لو جاله طلبين في نفس اللحظة
         const verdict = await this.risk.evaluate(trx, riskInput);
         if (verdict.block) throw new RiskBlockedError(verdict.block);
 
@@ -309,8 +309,8 @@ export class PaymentsService {
 
   /**
    * إنهاء العملية (نجاح/فشل) — آمنة لو اتنادت أكتر من مرة (idempotent):
-   *  نجاح:  HOLD → (رصيد المزود + إيراد العمولة) ثم عمولة الوكيل لمحفظته
-   *  فشل:   HOLD → محفظة الوكيل (رجوع المبلغ كامل)
+   *  نجاح:  HOLD → (رصيد المزود + إيراد العمولة) ثم عمولة التاجر لمحفظته
+   *  فشل:   HOLD → محفظة التاجر (رجوع المبلغ كامل)
    */
   async finalize(
     txId: number, outcome: 'SUCCESS' | 'FAILED',
@@ -490,7 +490,7 @@ export class PaymentsService {
   }
 
   // ================================================================ helpers
-  /** الخدمة مقفولة على الوكيل ده؟ وهل ليه عمولة خاصة فيها؟ */
+  /** الخدمة مقفولة على التاجر ده؟ وهل ليه عمولة خاصة فيها؟ */
   private async agentAccess(agentId: number, serviceId: number) {
     const o = await this.database.db.selectFrom('agent_service_overrides').select(['is_blocked', 'agent_bp', 'agent_fixed'])
       .where('agent_id', '=', agentId).where('service_id', '=', serviceId).executeTakeFirst();
@@ -557,7 +557,7 @@ export class PaymentsService {
       ])
       .where('t.id', '=', txId)
       .executeTakeFirstOrThrow();
-    // بيانات الإيصال (الرقم السري للكارت) بتظهر للوكيل صاحب العملية بس — عشان يطبعها للعميل
+    // بيانات الإيصال (الرقم السري للكارت) بتظهر للتاجر صاحب العملية بس — عشان يطبعها للعميل
     return { ...toView(t), receipt: t.status === 'SUCCESS' ? this.readReceipt(t.receipt_enc) : null };
   }
 

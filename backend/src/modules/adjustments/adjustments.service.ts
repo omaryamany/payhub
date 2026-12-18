@@ -32,14 +32,14 @@ export class AdjustmentsService {
   async request(adminId: number, input: AdjustmentInput, meta: RequestMeta) {
     const agent = await this.database.db.selectFrom('agents').select(['id', 'status']).where('id', '=', input.agentId).executeTakeFirst();
     if (!agent) throw Errors.notFound('AGENT');
-    if (agent.status === 'CLOSED') throw Errors.conflict('AGENT_CLOSED', 'حساب الوكيل مقفول');
+    if (agent.status === 'CLOSED') throw Errors.conflict('AGENT_CLOSED', 'حساب التاجر مقفول');
 
     let transactionId: number | null = null;
     if (input.transactionRef) {
       const t = await this.database.db.selectFrom('transactions').select(['id', 'agent_id'])
         .where('public_ref', '=', input.transactionRef.trim().toUpperCase()).executeTakeFirst();
       if (!t) throw Errors.notFound('TRANSACTION');
-      if (t.agent_id !== input.agentId) throw Errors.badRequest('TX_AGENT_MISMATCH', 'العملية دي مش بتاعة الوكيل ده');
+      if (t.agent_id !== input.agentId) throw Errors.badRequest('TX_AGENT_MISMATCH', 'العملية دي مش بتاعة التاجر ده');
       transactionId = Number(t.id);
     }
 

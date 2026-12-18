@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:payhub_agent/core/models.dart';
 import 'package:payhub_agent/screens/pay_screen.dart';
-import 'package:payhub_agent/screens/widgets.dart';
 import 'package:payhub_agent/theme.dart';
 
 Widget _app(Widget child) => MaterialApp(
@@ -14,21 +13,28 @@ Widget _app(Widget child) => MaterialApp(
 void main() {
   setUpAll(() => initializeDateFormatting('ar'));
 
-  testWidgets('PIN pad returns the six digits typed', (tester) async {
-    String? result;
-    await tester.pumpWidget(_app(Builder(
-      builder: (context) => Scaffold(
-        body: TextButton(onPressed: () async => result = await askPin(context), child: const Text('open')),
-      ),
-    )));
-    await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    for (final d in ['4', '7', '1', '9', '0', '3']) {
-      await tester.tap(find.text(d));
-      await tester.pump();
-    }
-    await tester.pumpAndSettle();
-    expect(result, '471903');
+  test('customer fees follow the server formula (rounded percent + fixed)', () {
+    final s = ServiceItem({
+      'code': 'NORTH_CAIRO_ELEC', 'name': 'كهرباء', 'kind': 'BILL', 'pricing': 'AMOUNT',
+      'requiresInquiry': true, 'inputLabel': 'رقم العداد', 'inputRegex': '.*',
+      'minAmount': 100, 'maxAmount': 5000000, 'fee': 0,
+      'commission': {'bp': 0, 'fixed': 200},
+      'fees': [
+        {'name': 'رسوم الخدمة', 'kind': 'FEE', 'bp': 0, 'fixed': 350},
+        {'name': 'ضريبة القيمة المضافة', 'kind': 'TAX', 'bp': 1400, 'fixed': 0},
+      ],
+    });
+    // 14% من 123.45 ج = 17.283 ← 17.28 ج
+    expect(s.feeLinesFor(12345).map((l) => l.amount).toList(), [350, 1728]);
+    expect(s.feeFor(12345), 2078);
+    // البند اللي قيمته صفر ما يظهرش
+    expect(s.feeLinesFor(0).length, 1);
+  });
+
+  test('old servers without fee lines fall back to the flat fee', () {
+    final s = ServiceItem({'code': 'X', 'name': 'x', 'kind': 'BILL', 'pricing': 'AMOUNT', 'fee': 300, 'commission': {'bp': 0, 'fixed': 0}});
+    expect(s.feeFor(10000), 300);
+    expect(s.feeLinesFor(10000).single.name, 'رسوم الخدمة');
   });
 
   testWidgets('failed receipt tells the merchant the money came back', (tester) async {
@@ -52,6 +58,7 @@ void main() {
 
   test('money helpers', () {
     expect(toPiasters('12.5'), 1250);
-    expect(moneyShort(150000).contains('١٬٥٠٠') || moneyShort(150000).contains('1,500'), isTrue);
+    expect(moneyShort(150000), '1,500 ج');
+    expect(money(123456), '1,234.56 ج.م');
   });
 }

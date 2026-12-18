@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { AuditService } from '../../common/audit/audit.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { Database } from '../../common/db/database';
 import { AppError, Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
 import { SmsService } from '../sms/sms.service';
+import { DOC_FIELD, decodeUpload } from './agent-controls.service';
 import { AgentsService } from './agents.service';
 
 /** محافظات مصر (نفس القايمة اللي في التطبيق) */
@@ -26,6 +28,9 @@ const MAX_CODES_GLOBAL_PER_HOUR = 300;
 const DEFAULT_DAILY_LIMIT = 5_000_000; // 50,000 ج
 const DEFAULT_PER_TXN_LIMIT = 1_000_000; // 10,000 ج
 
+/** صورة البطاقة (كل وش لوحده) — التطبيق بيصغّرها قبل الرفع لحوالي 300-600 كيلو */
+export const MAX_ID_IMAGE_BYTES = 2 * 1024 * 1024;
+
 export interface SignupDetails {
   signupToken: string;
   phone: string;
@@ -35,13 +40,16 @@ export interface SignupDetails {
   governorate: string;
   city: string;
   address?: string;
+  /** صورة البطاقة الوش والضهر (base64) — صور بس */
+  idFront: string;
+  idBack: string;
 }
 
 /**
  * تسجيل التاجر بنفسه من التطبيق:
  *  1) start: كود 6 أرقام على رقمه (واتساب عن طريق SMSala)
  *  2) verify: الكود صح → توكن مؤقت (نص ساعة) مربوط بالرقم
- *  3) complete: بيانات المحل + التوكن → وكيل PENDING_KYC (created_by = null)
+ *  3) complete: بيانات المحل + التوكن → تاجر PENDING_KYC (created_by = null)
  * بعدها موظف يراجع ويوافق من اللوحة، وكلمة السر المؤقتة بتروح للتاجر لوحدها.
  */
 @Injectable()
@@ -53,6 +61,7 @@ export class AgentSignupService {
     private readonly crypto: CryptoService,
     private readonly sms: SmsService,
     private readonly agents: AgentsService,
+    private readonly audit: AuditService,
   ) {}
 
   private phoneHash(phone: string) {
@@ -128,6 +137,14 @@ export class AgentSignupService {
     if (!ch || !ch.verified_at || ch.consumed_at || !this.crypto.safeEqual(ch.phone_hash, ph)
       || Date.now() - ch.verified_at.getTime() > TOKEN_TTL_MS) throw expired();
     await this.assertPhoneFree(ph);
+    // الصور بتتفحص قبل أي حاجة: صورة بايظة ما تعملش حساب ناقص
+    const images = [
+      { kind: 'NATIONAL_ID_FRONT' as const, name: 'بطاقة-وش.jpg', ...decodeUpload(d.idFront, { maxBytes: MAX_ID_IMAGE_BYTES, imagesOnly: true, label: 'صورة وش البطاقة' }) },
+      { kind: 'NATIONAL_ID_BACK' as const, name: 'بطاقة-ضهر.jpg', ...decodeUpload(d.idBack, { maxBytes: MAX_ID_IMAGE_BYTES, imagesOnly: true, label: 'صورة ضهر البطاقة' }) },
+    ];
+    if (this.crypto.sha256(images[0].bytes).equals(this.crypto.sha256(images[1].bytes))) {
+      throw Errors.badRequest('SAME_ID_IMAGE', 'صورة الوش والضهر نفس الصورة — صوّر ضهر البطاقة');
+    }
 
     const tier = await this.database.db.selectFrom('commission_tiers').select('id')
       .orderBy((eb) => eb.case().when('code', '=', 'STANDARD').then(0).else(1).end()).orderBy('id').executeTakeFirst();
@@ -142,6 +159,16 @@ export class AgentSignupService {
       const u = await trx.updateTable('agent_signup_challenges').set({ consumed_at: new Date(), agent_id: agentId })
         .where('id', '=', ch.id).where('consumed_at', 'is', null).executeTakeFirst();
       if (Number(u.numUpdatedRows) !== 1) throw expired();
+      // صور البطاقة بتتخزن مشفرة مع الحساب في نفس المعاملة (uploaded_by = null → التاجر نفسه)
+      for (const img of images) {
+        const doc = await trx.insertInto('agent_documents').values({
+          agent_id: agentId, kind: img.kind, file_name: img.name.replace('.jpg', img.mime === 'image/png' ? '.png' : img.mime === 'image/webp' ? '.webp' : '.jpg'),
+          mime: img.mime, size_bytes: img.bytes.length, sha256: this.crypto.sha256(img.bytes),
+          content_enc: this.crypto.encryptBytes(img.bytes, DOC_FIELD), uploaded_by: null,
+        }).executeTakeFirstOrThrow();
+        await this.audit.log({ actorType: 'AGENT', actorId: agentId, action: 'agent.document_upload', targetType: 'agent', targetId: agentId, meta,
+          data: { documentId: Number(doc.insertId), kind: img.kind, mime: img.mime, size: img.bytes.length, source: 'SIGNUP' } }, trx);
+      }
     });
     return { status: 'PENDING_KYC' as const, code: r.code };
   }

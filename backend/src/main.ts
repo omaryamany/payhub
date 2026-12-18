@@ -19,7 +19,7 @@ export async function createApp() {
   const e = env(); // يفشل فورًا لو الإعدادات ناقصة
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
-    rawBody: true, // مطلوب للتحقق من توقيع طلبات الوكلاء
+    rawBody: true, // مطلوب للتحقق من توقيع طلبات التجار
     bodyParser: true,
   });
   app.useLogger(app.get(Logger));
@@ -29,10 +29,22 @@ export async function createApp() {
   app.disable('x-powered-by');
   // كشف المزود للتسوية بس هو اللي مسموح يبقى كبير (لحد 200 ألف سطر) — باقي الـ API حده 32kb
   app.use('/api/admin/reconciliation/runs', express.json({ limit: '12mb' }));
-  // رفع مستندات الوكيل (لحد 3 ميجا للملف — بعد base64 حوالي 4 ميجا)
+  // رفع مستندات التاجر (لحد 3 ميجا للملف — بعد base64 حوالي 4 ميجا)
   const documentsJson = express.json({ limit: '5mb' });
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
     req.method === 'POST' && /^\/api\/admin\/agents\/\d+\/documents\/?$/.test(req.path) ? documentsJson(req, res, next) : next());
+  // من تطبيق التاجر: صور البطاقة وقت التسجيل (صورتين لحد 2 ميجا) + إيصال الإيداع مع طلب الشحن (لحد 3 ميجا).
+  // طلب الشحن موقّع بمفتاح الجهاز → لازم نحتفظ بالجسم الخام عشان التحقق من التوقيع.
+  const agentUploadJson = express.json({
+    limit: '7mb',
+    verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => { req.rawBody = buf; },
+  });
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
+    req.method === 'POST' && /^\/api\/agent\/v1\/(signup\/complete|topup-requests)\/?$/.test(req.path) ? agentUploadJson(req, res, next) : next());
+  // إيصال الإيداع لما الموظف يسجل طلب شحن من اللوحة
+  const topupJson = express.json({ limit: '5mb' });
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
+    req.method === 'POST' && /^\/api\/admin\/topups\/?$/.test(req.path) ? topupJson(req, res, next) : next());
   // لوجوهات الكتالوج (لحد 256 كيلو للصورة)
   const logoJson = express.json({ limit: '400kb' });
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) =>
@@ -42,7 +54,7 @@ export async function createApp() {
   app.useBodyParser('json', { limit: '32kb' });
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS
-  // نسخة الويب من تطبيق الوكلاء تحت /app (للتجربة من المتصفح) — لازم قبل اللوحة عشان الـ SPA fallback بتاعها
+  // نسخة الويب من تطبيق التجار تحت /app (للتجربة من المتصفح) — لازم قبل اللوحة عشان الـ SPA fallback بتاعها
   // صفحة تحميل تطبيق التاجر (APK) على /download — قبل اللوحة عشان الـ SPA fallback
   if (e.DOWNLOADS_DIR && existsSync(resolve(e.DOWNLOADS_DIR))) serveDownloads(app, resolve(e.DOWNLOADS_DIR));
   if (e.AGENT_WEB_DIR && existsSync(join(resolve(e.AGENT_WEB_DIR), 'index.html'))) serveAgentWeb(app, resolve(e.AGENT_WEB_DIR));
@@ -108,7 +120,7 @@ function serveAdmin(app: NestExpressApplication, dir: string) {
 }
 
 /**
- * تطبيق الوكلاء (Flutter Web) على /app بـ CSP خاصة بيه:
+ * تطبيق التجار (Flutter Web) على /app بـ CSP خاصة بيه:
  * Flutter بيحتاج 'wasm-unsafe-eval' عشان محرك الرسم (CanvasKit)، ومفيش أي سكريبت من برة الدومين.
  */
 function serveAgentWeb(app: NestExpressApplication, dir: string) {

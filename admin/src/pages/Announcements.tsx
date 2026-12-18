@@ -34,13 +34,13 @@ export function AnnouncementsPage() {
   const act = useAction();
 
   const toggle = (a: Announcement) => {
-    if (!window.confirm(a.is_active ? 'إيقاف الإعلان؟ هيختفي من تطبيق الوكلاء فورًا.' : 'تشغيل الإعلان تاني؟')) return;
+    if (!window.confirm(a.is_active ? 'إيقاف الإعلان؟ هيختفي من تطبيق التجار فورًا.' : 'تشغيل الإعلان تاني؟')) return;
     void act.run(async () => { await patch(`/admin/announcements/${a.id}`, { isActive: !a.is_active }); await reload(); });
   };
 
   return (
     <>
-      <PageHeader title="الإعلانات" subtitle="رسائل بتظهر للوكلاء في التطبيق — للكل أو لشريحة أو محافظة أو وكلاء بعينهم"
+      <PageHeader title="الإعلانات" subtitle="رسائل بتظهر للتجار في التطبيق — للكل أو لشريحة أو محافظة أو تجار بعينهم"
         actions={<button className="btn primary" onClick={() => setEditing('new')}><Icon name="plus" size={16} />إعلان جديد</button>} />
       <Card actions={
         <div className="tabs" role="tablist">
@@ -61,8 +61,8 @@ export function AnnouncementsPage() {
                     <tr key={a.id}>
                       <td><span className={`chip ${a.level === 'WARNING' ? 'warn' : a.level === 'PROMO' ? 'accent' : ''}`}>{LEVELS[a.level]}</span> <strong>{a.title}</strong>
                         <br /><small className="muted clamp-2">{a.body}</small></td>
-                      <td>{a.audience === 'ALL' ? 'كل الوكلاء' : a.audience === 'TIER' ? `شريحة ${a.tier}` : a.audience === 'GOVERNORATE' ? `محافظة ${a.governorate}` : 'وكلاء محددين'}
-                        <br /><small className="muted">{count(a.audienceSize)} وكيل</small></td>
+                      <td>{a.audience === 'ALL' ? 'كل التجار' : a.audience === 'TIER' ? `شريحة ${a.tier}` : a.audience === 'GOVERNORATE' ? `محافظة ${a.governorate}` : 'تجار محددين'}
+                        <br /><small className="muted">{count(a.audienceSize)} تاجر</small></td>
                       <td className="small">{date(a.starts_at)}<br /><span className="muted">{a.ends_at ? `لحد ${date(a.ends_at)}` : 'من غير نهاية'}</span></td>
                       <td>{count(a.reads)}<br /><small className="muted">{pct}%</small></td>
                       <td><span className={`badge ${b.tone}`}>{b.label}</span><br /><small className="muted">{a.created_by}</small></td>
@@ -122,8 +122,8 @@ function AnnouncementModal({ a, onClose, onDone }: { a?: Announcement; onClose: 
           </Field>
           <Field label="الجمهور" hint={a ? 'الجمهور ما يتغيرش بعد النشر — اعمل إعلان جديد' : undefined}>
             <select value={f.audience} disabled={!!a} onChange={on('audience')}>
-              <option value="ALL">كل الوكلاء</option><option value="TIER">شريحة عمولة</option>
-              <option value="GOVERNORATE">محافظة</option><option value="AGENTS">وكلاء محددين</option>
+              <option value="ALL">كل التجار</option><option value="TIER">شريحة عمولة</option>
+              <option value="GOVERNORATE">محافظة</option><option value="AGENTS">تجار محددين</option>
             </select>
           </Field>
         </div>
@@ -137,7 +137,7 @@ function AnnouncementModal({ a, onClose, onDone }: { a?: Announcement; onClose: 
           <Field label="المحافظة"><select value={f.governorate} onChange={on('governorate')}>{GOVERNORATES.map((g) => <option key={g}>{g}</option>)}</select></Field>
         )}
         {!a && f.audience === 'AGENTS' && (
-          <Field label="أكواد الوكلاء" hint={`كود من 8 أرقام — افصل بمسافة أو فاصلة أو سطر جديد (${codes.length} كود، أقصى 500)`}>
+          <Field label="أكواد التجار" hint={`كود من 8 أرقام — افصل بمسافة أو فاصلة أو سطر جديد (${codes.length} كود، أقصى 500)`}>
             <textarea dir="ltr" rows={3} required value={f.codes} onChange={on('codes')} placeholder="10000001, 10000002" />
           </Field>
         )}

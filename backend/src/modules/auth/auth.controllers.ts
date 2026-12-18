@@ -159,6 +159,9 @@ const SignupCompleteBody = z.object({
   governorate: z.enum(EGYPT_GOVERNORATES),
   city: z.string().trim().min(2).max(80),
   address: z.string().trim().max(300).optional(),
+  // صورة البطاقة وش وضهر (base64، لحد 2 ميجا للصورة) — الحجم والنوع بيتفحصوا في الخدمة
+  idFront: z.string().min(100).max(2_900_000),
+  idBack: z.string().min(100).max(2_900_000),
 }).strict();
 
 @Controller('agent/v1/signup')

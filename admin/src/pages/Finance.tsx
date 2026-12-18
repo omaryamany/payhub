@@ -28,7 +28,7 @@ export function AdjustmentsPage() {
 
   return (
     <>
-      <PageHeader title="تسويات المحافظ" subtitle="إضافة أو خصم يدوي من محفظة وكيل — لازم موظف تاني يوافق، وكل تسوية بتتقيد في الحسابات"
+      <PageHeader title="تسويات المحافظ" subtitle="إضافة أو خصم يدوي من محفظة تاجر — لازم موظف تاني يوافق، وكل تسوية بتتقيد في الحسابات"
         actions={can('adjustments.request') && <button className="btn primary" onClick={() => setCreating(true)}>+ طلب تسوية</button>} />
       <ErrorBox error={error} />
       <Card>
@@ -40,7 +40,7 @@ export function AdjustmentsPage() {
         {data?.items.length === 0 && <Empty>لا توجد تسويات</Empty>}
         {!!data?.items.length && (
           <table className="table">
-            <thead><tr><th>#</th><th>الوكيل</th><th>النوع</th><th>المبلغ</th><th>السبب</th><th>طلبها</th><th>الحالة</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>التاجر</th><th>النوع</th><th>المبلغ</th><th>السبب</th><th>طلبها</th><th>الحالة</th><th></th></tr></thead>
             <tbody>
               {data.items.map((a) => (
                 <tr key={a.id}>
@@ -114,7 +114,7 @@ export function AdjustmentModal({ agent, onClose, onDone }: { agent?: { id: numb
           onDone();
         });
       }}>
-        {!agent && <Field label="رقم الوكيل (ID)"><input dir="ltr" inputMode="numeric" required value={agentId} onChange={(e) => setAgentId(e.target.value.replace(/\D/g, ''))} /></Field>}
+        {!agent && <Field label="رقم التاجر (ID)"><input dir="ltr" inputMode="numeric" required value={agentId} onChange={(e) => setAgentId(e.target.value.replace(/\D/g, ''))} /></Field>}
         <Field label="النوع">
           <div className="seg">
             <button type="button" className={direction === 'CREDIT' ? 'on' : ''} onClick={() => setDirection('CREDIT')}>إضافة للمحفظة</button>
@@ -122,7 +122,7 @@ export function AdjustmentModal({ agent, onClose, onDone }: { agent?: { id: numb
           </div>
         </Field>
         <Field label="المبلغ (ج.م)"><input dir="ltr" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field label="السبب" hint="هيظهر في كشف حساب الوكيل وفي سجل التدقيق (10 حروف على الأقل)">
+        <Field label="السبب" hint="هيظهر في كشف حساب التاجر وفي سجل التدقيق (10 حروف على الأقل)">
           <textarea required minLength={10} maxLength={255} rows={2} value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
         <Field label="مرجع العملية المرتبطة (اختياري)"><input dir="ltr" maxLength={20} value={txRef} onChange={(e) => setTxRef(e.target.value.toUpperCase())} /></Field>
@@ -154,7 +154,7 @@ const PRESETS: { label: string; range: () => [string, string] }[] = [
 
 const GROUPS: [string, string, string][] = [
   ['day', 'باليوم', 'اليوم'], ['hour', 'بالساعة', 'الساعة'], ['category', 'بالقسم', 'القسم'], ['service', 'بالخدمة', 'الخدمة'],
-  ['provider', 'بالمزود', 'المزود'], ['agent', 'بالوكيل', 'الوكيل'], ['tier', 'بالشريحة', 'الشريحة'], ['governorate', 'بالمحافظة', 'المحافظة'],
+  ['provider', 'بالمزود', 'المزود'], ['agent', 'بالتاجر', 'التاجر'], ['tier', 'بالشريحة', 'الشريحة'], ['governorate', 'بالمحافظة', 'المحافظة'],
 ];
 
 export function ReportsPage() {
@@ -202,8 +202,8 @@ export function ReportsPage() {
       {view === 'details' && t && (
         <div className="tiles">
           <Tile label="حجم العمليات الناجحة" value={money(t.amount)} sub={`${count(t.success)} عملية ناجحة من ${count(t.count)}`} />
-          <Tile label="صافي ربح الشركة" value={money(t.net)} tone={t.net < 0 ? 'neg' : 'pos'} sub="عمولة المزود + الرسوم − عمولة الوكيل" />
-          <Tile label="عمولات الوكلاء" value={money(t.agentCommission)} sub={`رسوم العملاء ${money(t.fees)}`} />
+          <Tile label="صافي ربح الشركة" value={money(t.net)} tone={t.net < 0 ? 'neg' : 'pos'} sub="عمولة المزود + الرسوم − عمولة التاجر" />
+          <Tile label="عمولات التجار" value={money(t.agentCommission)} sub={`رسوم العملاء ${money(t.fees)}`} />
           <Tile label="نسبة النجاح" value={t.count ? `${((t.success / t.count) * 100).toFixed(1)}%` : '—'} sub={`${count(t.failed)} فاشلة • ${count(t.pending)} معلقة`} tone={t.count && t.success / t.count < 0.9 ? 'neg' : undefined} />
         </div>
       )}
@@ -227,7 +227,7 @@ export function ReportsPage() {
           <table className="table">
             <thead><tr>
               <th>{GROUPS.find(([k]) => k === data.groupBy)?.[2] ?? 'البند'}</th>
-              <th>العمليات</th><th>ناجحة</th><th>فاشلة</th><th>الحجم</th><th>الرسوم</th><th>عمولة المزود</th><th>عمولة الوكيل</th><th>الصافي</th>
+              <th>العمليات</th><th>ناجحة</th><th>فاشلة</th><th>الحجم</th><th>الرسوم</th><th>عمولة المزود</th><th>عمولة التاجر</th><th>الصافي</th>
             </tr></thead>
             <tbody>
               {data.rows.map((r) => (

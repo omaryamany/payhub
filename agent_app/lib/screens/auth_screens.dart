@@ -312,26 +312,22 @@ class _SetupScreenState extends State<SetupScreen> {
   final _form = GlobalKey<FormState>();
   final _pw = TextEditingController();
   final _pw2 = TextEditingController();
-  String? _pin;
   bool _busy = false;
+  bool _show = false;
 
-  Future<void> _choosePin() async {
-    final a = await askPin(context, title: 'اختار رقم سري للعمليات', subtitle: '6 أرقام — هتأكد بيه كل عملية');
-    if (a == null || !mounted) return;
-    final b = await askPin(context, title: 'اكتبه تاني للتأكيد');
-    if (b == null || !mounted) return;
-    if (a != b) return showErrorText(context, 'الرقمين مش زي بعض، جرّب تاني');
-    setState(() => _pin = a);
+  @override
+  void dispose() {
+    _pw.dispose();
+    _pw2.dispose();
+    super.dispose();
   }
 
   Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
-    if (_pin == null) return _choosePin();
     setState(() => _busy = true);
     try {
-      await Session.instance.completeSetup(_pw.text, _pin!);
+      await Session.instance.completeSetup(_pw.text);
     } catch (e) {
-      _pin = null;
       if (mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -341,47 +337,41 @@ class _SetupScreenState extends State<SetupScreen> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      title: 'خطوة أخيرة',
-      subtitle: 'اختار كلمة سر جديدة ورقم سري للعمليات',
+      title: 'كلمة سر جديدة',
+      subtitle: 'غيّر كلمة السر المؤقتة اللي وصلتك بكلمة سر تعرفها انت بس',
       icon: Icons.shield_outlined,
       child: Form(
         key: _form,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           TextFormField(
             controller: _pw,
-            obscureText: true,
+            obscureText: !_show,
             textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(labelText: 'كلمة السر الجديدة', prefixIcon: Icon(Icons.lock_outline_rounded)),
-            validator: (v) => (v ?? '').length < 8 || !RegExp(r'[A-Za-z]').hasMatch(v!) || !RegExp(r'[0-9]').hasMatch(v) ? '8 حروف على الأقل، فيها حروف وأرقام' : null,
+            autofillHints: const [AutofillHints.newPassword],
+            decoration: InputDecoration(
+              labelText: 'كلمة السر الجديدة',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                tooltip: _show ? 'إخفاء' : 'إظهار',
+                onPressed: () => setState(() => _show = !_show),
+                icon: Icon(_show ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+              ),
+            ),
+            validator: (v) => (v ?? '').length < 8 || !RegExp(r'[A-Za-z]').hasMatch(v!) || !RegExp(r'[0-9]').hasMatch(v) ? '8 حروف على الأقل، فيها حروف إنجليزي وأرقام' : null,
           ),
           const SizedBox(height: 14),
           TextFormField(
             controller: _pw2,
-            obscureText: true,
+            obscureText: !_show,
             textDirection: TextDirection.ltr,
             decoration: const InputDecoration(labelText: 'أكد كلمة السر', prefixIcon: Icon(Icons.lock_outline_rounded)),
             validator: (v) => v != _pw.text ? 'كلمتين السر مش زي بعض' : null,
+            onFieldSubmitted: (_) => _submit(),
           ),
-          const SizedBox(height: 14),
-          Panel(
-            margin: EdgeInsets.zero,
-            onTap: _choosePin,
-            child: Row(children: [
-              Icon(_pin == null ? Icons.pin_outlined : Icons.check_circle_rounded, color: _pin == null ? AppColors.text2 : goodColor),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('الرقم السري للعمليات (PIN)', style: TextStyle(fontWeight: FontWeight.w700)),
-                  Text(_pin == null ? 'اضغط هنا واختار 6 أرقام' : 'تم الاختيار ✓', style: const TextStyle(fontSize: 12.5, color: AppColors.text2)),
-                ]),
-              ),
-              const Icon(Icons.chevron_left_rounded, color: AppColors.text2),
-            ]),
-          ),
-          const SizedBox(height: 8),
-          const Text('ممنوع أرقام سهلة زي 123456 أو 111111 أو تاريخ ميلادك.', style: TextStyle(fontSize: 12.5, color: AppColors.text2)),
+          const SizedBox(height: 16),
+          const AuthTip(icon: Icons.tips_and_updates_outlined, text: 'استخدم كلمة سر ما تستخدمهاش في حاجة تانية، وما تقولهاش لأي حد حتى لو قال إنه من الشركة.'),
           const SizedBox(height: 24),
-          LoadingButton(label: 'حفظ والدخول', busy: _busy, onPressed: _submit),
+          LoadingButton(label: 'حفظ والدخول', icon: Icons.check_rounded, busy: _busy, onPressed: _submit),
         ]),
       ),
     );
