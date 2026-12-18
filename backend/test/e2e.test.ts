@@ -14,6 +14,9 @@ import { SmsService } from '../src/modules/sms/sms.service';
 import { dlrReason, mapDlrStatus, parseJsonExact, smsParts, SmsalaClient, toInternational } from '../src/modules/sms/smsala.client';
 import { PaymentsService } from '../src/modules/payments/payments.service';
 import { assertSafeRegex } from '../src/modules/catalog/catalog.service';
+import { computeFees } from '../src/modules/catalog/fees';
+import { LedgerService, SYS } from '../src/modules/ledger/ledger.service';
+import { MARKET_SERVICES_COUNT, seedMarketCatalog } from '../src/market-catalog';
 import { toCsv } from '../src/modules/reports/reports.service';
 import { parseStatement, reconcile } from '../src/modules/reconciliation/reconciliation.service';
 import { ProviderHealthService } from '../src/modules/providers/provider-health.service';
@@ -149,7 +152,6 @@ describe('PayHub end-to-end', () => {
   let agentId: number;
   const phone = `010${String(randomInt(1e8)).padStart(8, '0')}`;
   const device = new Device();
-  const PIN = '482913';
 
   test('admins log in with password, 2FA is optional and can be turned on', async () => {
     maker = await adminSession('SUPER_ADMIN');
@@ -226,12 +228,17 @@ describe('PayHub end-to-end', () => {
     // قبل الإعداد: ممنوع العمليات
     expect((await device.get('/agent/v1/me')).body.error.code).toBe('SETUP_REQUIRED');
 
-    const weak = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass', pin: '123456' });
-    expect(weak.body.error.code).toBe('WEAK_PIN');
-    const s = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass', pin: PIN });
+    // مفيش رقم سري للعمليات: الإعداد = كلمة سر جديدة بس
+    const weak = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: '12345678' });
+    expect(weak.body.error.code).toBe('WEAK_PASSWORD');
+    const s = await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass' });
     expect(s.body.next).toBe('HOME');
     device.token = s.body.accessToken;
     device.refresh = s.body.refreshToken;
+    expect((await db.db.selectFrom('agents').select('must_change_password').where('id', '=', agentId).executeTakeFirstOrThrow()).must_change_password).toBeFalsy();
+    // مرة تانية = مرفوض، وتغيير الـ PIN اتشال
+    expect((await device.signed('POST', '/agent/v1/auth/setup', { newPassword: 'shop2026pass2' })).body.error.code).toBe('ALREADY_SETUP');
+    expect((await device.signed('POST', '/agent/v1/auth/change-pin', { currentPin: '482913', newPin: '582914' })).status).toBe(404);
 
     // دخول تاني من نفس الجهاز: مباشر بدون OTP
     const again = await api('POST', '/agent/v1/auth/login', { body: { phone, password: 'shop2026pass', deviceUid: device.uid, publicKey: device.pub } });
@@ -241,7 +248,7 @@ describe('PayHub end-to-end', () => {
   test('stolen token without device key cannot pay', async () => {
     const r = await api('POST', '/agent/v1/payments', {
       token: device.token, headers: { 'x-device-id': device.uid, 'idempotency-key': randomUUID() },
-      body: { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000, pin: PIN },
+      body: { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000 },
     });
     expect(r.body.error.code).toBe('BAD_SIGNATURE');
   });
@@ -263,7 +270,7 @@ describe('PayHub end-to-end', () => {
 
   test('successful top-up: wallet debited, commission credited', async () => {
     const key = randomUUID();
-    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 10_000, pin: PIN };
+    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 10_000 };
     const r = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key });
     expect(r.body.status).toBe('SUCCESS');
     expect(r.body.commission).toBe(100); // 1% من 100 ج
@@ -282,7 +289,7 @@ describe('PayHub end-to-end', () => {
 
   test('replayed signed request is rejected', async () => {
     const nonce = randomUUID();
-    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000, pin: PIN };
+    const body = { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1000 };
     const key = randomUUID();
     const first = await device.signed('POST', '/agent/v1/payments', body, { 'idempotency-key': key }, nonce);
     expect(first.status).toBe(200);
@@ -293,7 +300,7 @@ describe('PayHub end-to-end', () => {
   test('provider failure releases the hold', async () => {
     const before = (await device.get('/agent/v1/me')).body.balance;
     const r = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345679', amount: 5_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345679', amount: 5_000 }, { 'idempotency-key': randomUUID() });
     expect(r.body.status).toBe('FAILED');
     expect((await device.get('/agent/v1/me')).body.balance).toBe(before);
   });
@@ -301,7 +308,7 @@ describe('PayHub end-to-end', () => {
   test('unknown result stays held until the status checker confirms', async () => {
     const before = (await device.get('/agent/v1/me')).body.balance;
     const r = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345678', amount: 5_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345678', amount: 5_000 }, { 'idempotency-key': randomUUID() });
     expect(r.body.status).toBe('PENDING');
     expect((await device.get('/agent/v1/me')).body.balance).toBe(before - 5_000);
 
@@ -312,28 +319,77 @@ describe('PayHub end-to-end', () => {
     expect((await device.get('/agent/v1/me')).body.balance).toBe(before - 5_000 + 50);
   });
 
-  test('wrong PIN is rejected and counted', async () => {
+  test('customer fees: percent and fixed lines, tax kept apart from income, saved with the transaction', async (t) => {
+    // نفس المعادلة اللي في التطبيق: كل بند بيتقرّب لأقرب قرش
+    expect(computeFees(1_005, [{ name: 'ض', kind: 'TAX', bp: 1400, fixed: 0 }]).total).toBe(141);   // 140.7 → 141
+    expect(computeFees(1_000, [{ name: 'ر', kind: 'FEE', bp: 25, fixed: 0 }]).total).toBe(3);       // 2.5 → 3
+    expect(computeFees(1_000, []).total).toBe(0);
+
+    const svc = await db.db.selectFrom('services').select('id').where('code', '=', 'VODAFONE_TOPUP').executeTakeFirstOrThrow();
+    const url = `/admin/catalog/services/${svc.id}/fees`;
+    t.after(async () => { await api('PUT', url, { token: maker.token, body: { fees: [] } }); });
+
+    expect((await api('PUT', url, { token: maker.token, body: { fees: [{ name: 'صفر', kind: 'FEE', bp: 0, fixed: 0 }] } })).body.error.code).toBe('INVALID_FEE');
+    expect((await api('PUT', url, { token: maker.token, body: { fees: [{ name: 'كبيرة', kind: 'FEE', bp: 6000, fixed: 0 }] } })).status).toBe(400);
+    const lines = [
+      { name: 'ضريبة القيمة المضافة', kind: 'TAX', bp: 1400, fixed: 0 },
+      { name: 'رسوم خدمة', kind: 'FEE', bp: 0, fixed: 150 },
+    ];
+    expect((await api('PUT', url, { token: maker.token, body: { fees: lines } })).status).toBe(200);
+    const adminSvc = (await api('GET', '/admin/services', { token: maker.token })).body.find((x: { id: number }) => x.id === svc.id);
+    expect(adminSvc.fees.map((f: { name_ar: string }) => f.name_ar)).toEqual(['ضريبة القيمة المضافة', 'رسوم خدمة']);
+
+    // التطبيق بيشوف البنود
+    const cat = await device.get('/agent/v1/catalog');
+    const vf = cat.body.items.flatMap((c: { services: { code: string }[] }) => c.services).find((x: { code: string }) => x.code === 'VODAFONE_TOPUP');
+    expect(vf.fees).toEqual(lines);
+    expect(vf.fee).toBe(150);
+
+    const ledger = app.get(LedgerService);
+    const taxBefore = await ledger.balance(db.db, SYS.TAX_PAYABLE);
+    const incomeBefore = await ledger.balance(db.db, SYS.COMMISSION_INCOME);
+    const before = (await device.get('/agent/v1/me')).body.balance;
+    // التطبيقات القديمة لسه بتبعت pin — بيتقبل ويتجاهل
     const r = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01012345670', amount: 1_000, pin: '000001' }, { 'idempotency-key': randomUUID() });
-    expect(r.body.error.code).toBe('WRONG_PIN');
-    expect(r.body.error.remaining).toBe(4);
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: `010${String(randomInt(1e7)).padStart(7, '0')}1`, amount: 1_000, pin: '000001' }, { 'idempotency-key': randomUUID() });
+    expect(r.body.status).toBe('SUCCESS');
+    expect(r.body.fee).toBe(140 + 150);
+    expect(r.body.total).toBe(1_000 + 290);
+    expect(r.body.feeLines).toEqual([
+      { name: 'ضريبة القيمة المضافة', kind: 'TAX', amount: 140 },
+      { name: 'رسوم خدمة', kind: 'FEE', amount: 150 },
+    ]);
+    expect((await device.get('/agent/v1/me')).body.balance).toBe(before - 1_290 + r.body.commission);
+    expect(await ledger.balance(db.db, SYS.TAX_PAYABLE) - taxBefore).toBe(140);
+    // الإيراد = عمولة المزود + رسوم الخدمة بس (من غير الضريبة)
+    const tx = await db.db.selectFrom('transactions').select(['provider_commission', 'fee_tax', 'customer_fee']).where('public_ref', '=', r.body.ref).executeTakeFirstOrThrow();
+    expect(Number(tx.fee_tax)).toBe(140);
+    expect(Number(tx.customer_fee)).toBe(290);
+    expect(await ledger.balance(db.db, SYS.COMMISSION_INCOME) - incomeBefore).toBe(Number(tx.provider_commission) + 150);
+
+    // تعديل البنود ما بيغيّرش العمليات القديمة
+    expect((await api('PUT', url, { token: maker.token, body: { fees: [] } })).status).toBe(200);
+    const old = (await device.get(`/agent/v1/payments/${r.body.ref}`)).body;
+    expect(old.fee).toBe(290);
+    expect(old.feeLines.length).toBe(2);
+    expect((await db.db.selectFrom('service_fees').select('id').where('service_id', '=', svc.id).where('is_active', '=', true).execute()).length).toBe(0);
   });
 
   test('bill payment requires a matching inquiry', async () => {
     const noInq = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: 10_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: 10_000 }, { 'idempotency-key': randomUUID() });
     expect(noInq.body.error.code).toBe('INQUIRY_REQUIRED');
 
     const inq = await device.signed('POST', '/agent/v1/inquiry', { serviceCode: 'WE_INTERNET', billingAccount: '0223456781' });
     expect(inq.body.amountDue).toBeGreaterThan(0);
 
     const wrongAmt = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue + 1, pin: PIN, inquiryToken: inq.body.inquiryToken },
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue + 1, inquiryToken: inq.body.inquiryToken },
       { 'idempotency-key': randomUUID() });
     expect(wrongAmt.body.error.code).toBe('AMOUNT_MISMATCH');
 
     const pay = await device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue, pin: PIN, inquiryToken: inq.body.inquiryToken },
+      { serviceCode: 'WE_INTERNET', billingAccount: '0223456781', amount: inq.body.amountDue, inquiryToken: inq.body.inquiryToken },
       { 'idempotency-key': randomUUID() });
     expect(pay.body.status).toBe('SUCCESS');
     expect(pay.body.commission).toBe(100);
@@ -491,11 +547,11 @@ describe('PayHub end-to-end', () => {
     expect(catalog.body.items.find((i: { code: string }) => i.code === `CARDS_${sfx}_VF`).parent).toBe(`CARDS_${sfx}`);
 
     const pay = (body: Record<string, unknown>) => device.signed('POST', '/agent/v1/payments',
-      { serviceCode: `VCARD_${sfx}`, billingAccount: '01011112221', pin: PIN, ...body }, { 'idempotency-key': randomUUID() });
+      { serviceCode: `VCARD_${sfx}`, billingAccount: '01011112221', ...body }, { 'idempotency-key': randomUUID() });
     expect((await pay({ amount: 2_500 })).body.error.code).toBe('PRODUCT_REQUIRED');
     expect((await pay({ productCode: 'C25', amount: 2_000 })).body.error.code).toBe('AMOUNT_MISMATCH');
     expect((await pay({ productCode: 'NOPE' })).status).toBe(404);
-    expect((await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112221', productCode: 'C25', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() })).body.error.code).toBe('PRODUCT_NOT_SUPPORTED');
+    expect((await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112221', productCode: 'C25', amount: 1_000 }, { 'idempotency-key': randomUUID() })).body.error.code).toBe('PRODUCT_NOT_SUPPORTED');
 
     const before = await balance();
     const r = await pay({ productCode: 'C25' });
@@ -533,7 +589,7 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', '/admin/risk/blocklist', { token: maker.token, body: { account: acc, reason: 'مرة تانية للتجربة' } })).body.error.code).toBe('ALREADY_BLOCKED');
 
     const pay = (account: string, amount: number) => device.signed('POST', '/agent/v1/payments',
-      { serviceCode: 'VODAFONE_TOPUP', billingAccount: account, amount, pin: PIN }, { 'idempotency-key': randomUUID() });
+      { serviceCode: 'VODAFONE_TOPUP', billingAccount: account, amount }, { 'idempotency-key': randomUUID() });
     const before = await balance();
     const blocked = await pay(acc, 1_000);
     expect(blocked.status).toBe(422);
@@ -741,7 +797,7 @@ describe('PayHub end-to-end', () => {
     const codes = cat.body.items.flatMap((c: { services: { code: string }[] }) => c.services.map((s) => s.code));
     expect(codes).not.toContain('VODAFONE_TOPUP');
     expect(codes).toContain('ETISALAT_TOPUP');
-    const blocked = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 2_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const blocked = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 2_000 }, { 'idempotency-key': randomUUID() });
     expect(blocked.body.error.code).toBe('SERVICE_BLOCKED');
 
     // عمولة خاصة 1.4%: بتظهر في الكتالوج وبتتحسب في العملية
@@ -749,7 +805,7 @@ describe('PayHub end-to-end', () => {
     const cat2 = await device.get('/agent/v1/catalog');
     const vf2 = cat2.body.items.flatMap((c: { services: { code: string }[] }) => c.services).find((s: { code: string }) => s.code === 'VODAFONE_TOPUP');
     expect(vf2.commission).toEqual({ bp: 140, fixed: 0 });
-    const paid = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 10_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const paid = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01011112220', amount: 10_000 }, { 'idempotency-key': randomUUID() });
     expect(paid.body.status).toBe('SUCCESS');
     expect(paid.body.commission).toBe(140);
 
@@ -833,14 +889,14 @@ describe('PayHub end-to-end', () => {
 
     // عملية أكبر من الرصيد بس جوه الآجل = تنجح والرصيد يبقى سالب
     const amount = me0.balance + 20_000;
-    const pay = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112223', amount, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const pay = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112223', amount }, { 'idempotency-key': randomUUID() });
     expect(pay.body.status).toBe('SUCCESS');
     const me2 = (await device.get('/agent/v1/me')).body;
     expect(me2.balance).toBe(me0.balance - amount + pay.body.commission);
     expect(me2.balance).toBeLessThan(0);
 
     // أكبر من المتاح (الرصيد + الآجل) = رصيد غير كافي
-    const over = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112224', amount: me2.available + 100, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const over = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'ORANGE_TOPUP', billingAccount: '01211112224', amount: me2.available + 100 }, { 'idempotency-key': randomUUID() });
     expect(over.body.error.code).toBe('INSUFFICIENT_BALANCE');
 
     // تخفيض الحد تحت المستخدم = مرفوض
@@ -990,7 +1046,7 @@ describe('PayHub end-to-end', () => {
     await api('PUT', '/admin/providers/1/credentials', { token: maker.token, body: { config: { callbackSecret: secret } } });
     const before = (await device.get('/agent/v1/me')).body.balance;
     // ...7 = المزود ما ردش ومش هيلاقيها في الاستعلام
-    const p = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01033334447', amount: 3_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const p = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01033334447', amount: 3_000 }, { 'idempotency-key': randomUUID() });
     expect(p.body.status).toBe('PENDING');
 
     const send = (body: object, opts: { ts?: number; key?: string } = {}) => {
@@ -1027,7 +1083,7 @@ describe('PayHub end-to-end', () => {
     const opened = await health.evaluateCircuits();
     expect(opened).toContainEqual({ providerId: 1, action: 'OPEN' });
 
-    const down = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const down = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000 }, { 'idempotency-key': randomUUID() });
     expect(down.body.error.code).toBe('SERVICE_UNAVAILABLE');
     expect((await api('GET', '/admin/providers', { token: maker.token })).body.find((p: { id: number }) => p.id === 1).circuitOpen).toBe(true);
 
@@ -1040,7 +1096,7 @@ describe('PayHub end-to-end', () => {
     await db.db.updateTable('providers').set({ circuit_open_until: new Date(Date.now() + 60_000) }).where('id', '=', 1).execute();
     expect((await api('POST', '/admin/provider-admin/1/circuit/reset', { token: maker.token })).status).toBe(204);
     await api('PATCH', '/admin/provider-admin/1', { token: maker.token, body: { circuit: { windowMin: 10, minSample: 10, errorPct: 50, cooldownSec: 300 } } });
-    const up = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000, pin: PIN }, { 'idempotency-key': randomUUID() });
+    const up = await device.signed('POST', '/agent/v1/payments', { serviceCode: 'VODAFONE_TOPUP', billingAccount: '01055556660', amount: 1_000 }, { 'idempotency-key': randomUUID() });
     expect(up.body.status).toBe('SUCCESS');
     const d = await api('GET', '/admin/provider-admin/1', { token: maker.token });
     expect(d.body.circuit).toMatchObject({ enabled: true, open: false, windowMin: 10 });
@@ -1261,6 +1317,65 @@ describe('PayHub end-to-end', () => {
     expect((await api('POST', `/admin/catalog/categories/${cat.id}/logo/remove`, { token: maker.token })).status).toBe(204);
     expect((await api('POST', `/admin/catalog/categories/${cat.id}/logo/remove`, { token: maker.token })).status).toBe(404);
     expect((await api('GET', '/admin/catalog/categories', { token: maker.token })).body.find((c: { id: number }) => c.id === cat.id).logo).toBeNull();
+  });
+
+  test('catalog reorder by drag: same parent only, saved as 10, 20, 30…', async (t) => {
+    const sfx = randomUUID().slice(0, 6).toUpperCase().replace(/-/g, 'X');
+    const mk = async (code: string, parentId?: number) =>
+      (await api('POST', '/admin/catalog/categories', { token: maker.token, body: { code, nameAr: `قسم ${code}`, nameEn: code, ...(parentId ? { parentId } : {}) } })).body.id as number;
+    const parent = await mk(`RP_${sfx}`);
+    const a = await mk(`RA_${sfx}`, parent);
+    const b = await mk(`RB_${sfx}`, parent);
+    const c = await mk(`RC_${sfx}`, parent);
+    t.after(async () => {
+      for (const id of [a, b, c, parent]) await api('PATCH', `/admin/catalog/categories/${id}`, { token: maker.token, body: { isActive: false } });
+    });
+
+    expect((await api('POST', '/admin/catalog/reorder', { token: maker.token, body: { type: 'categories', ids: [c, a, b] } })).status).toBe(204);
+    const rows = await db.db.selectFrom('service_categories').select(['id', 'sort_order']).where('id', 'in', [a, b, c]).execute();
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.sort_order]))).toEqual({ [c]: 10, [a]: 20, [b]: 30 });
+
+    expect((await api('POST', '/admin/catalog/reorder', { token: maker.token, body: { type: 'categories', ids: [a, parent] } })).body.error.code).toBe('MIXED_GROUPS');
+    expect((await api('POST', '/admin/catalog/reorder', { token: maker.token, body: { type: 'categories', ids: [a, a] } })).body.error.code).toBe('DUPLICATE_IDS');
+    expect((await api('POST', '/admin/catalog/reorder', { token: maker.token, body: { type: 'services', ids: [999_999] } })).status).toBe(404);
+
+    // الخدمات جوه نفس القسم
+    const svc = async (code: string) => (await api('POST', '/admin/catalog/services', { token: maker.token, body: {
+      code, categoryId: a, nameAr: `خدمة ${code}`, nameEn: code, kind: 'TOPUP', requiresInquiry: false,
+      inputLabelAr: 'رقم الموبايل', inputRegex: '^01[0-9]{9}$', minAmount: 500, maxAmount: 50_000,
+    } })).body.id as number;
+    const s1 = await svc(`RS1_${sfx}`);
+    const s2 = await svc(`RS2_${sfx}`);
+    expect((await api('POST', '/admin/catalog/reorder', { token: maker.token, body: { type: 'services', ids: [s2, s1] } })).status).toBe(204);
+    const list = (await api('GET', '/admin/services', { token: maker.token })).body as { id: number }[];
+    expect(list.filter((x) => x.id === s1 || x.id === s2).map((x) => x.id)).toEqual([s2, s1]);
+    const audit = await db.db.selectFrom('audit_logs').select('action').orderBy('id', 'desc').limit(1).executeTakeFirst();
+    expect(audit?.action).toBe('catalog.reorder');
+  });
+
+  test('market catalog: added once, every new service disabled and hidden until routed', async () => {
+    expect(await db.db.selectFrom('catalog_seed_runs').select('name').where('name', '=', 'egypt_market_v1').executeTakeFirst()).toBeTruthy();
+    const codes = ['VODAFONE_FAKKA', 'WE_RENEW', 'WE_LANDLINE_BILL', 'ELEC_NORTH_CAIRO', 'SOCIAL_INSURANCE', 'UNIVERSITY_FEES', 'DONATE_57357'];
+    const rows = await db.db.selectFrom('services').select(['code', 'status', 'id']).where('code', 'in', codes).execute();
+    expect(rows.length).toBe(codes.length);
+    const routed = new Set((await db.db.selectFrom('provider_services').select('service_id').where('service_id', 'in', rows.map((r) => r.id)).execute()).map((x) => x.service_id));
+    // اللي لسه ما اتربطش بمزود لازم يكون موقوف
+    for (const r of rows) if (!routed.has(r.id)) expect(r.status).toBe('DISABLED');
+    const fakka = await db.db.selectFrom('service_products as p').innerJoin('services as s', 's.id', 'p.service_id')
+      .select(['p.code']).where('s.code', '=', 'VODAFONE_FAKKA').orderBy('p.sort_order').execute();
+    expect(fakka.map((p) => p.code)).toEqual(['F2', 'F3', 'F5']);
+
+    // التاجر ما يشوفش أي خدمة من غير مزود
+    const cat = await device.get('/agent/v1/catalog');
+    const visible = new Set(cat.body.items.flatMap((c: { services: { code: string }[] }) => c.services.map((x) => x.code)));
+    expect(visible.has('ELEC_NORTH_CAIRO')).toBe(false);
+
+    // تشغيلها تاني ما بتضيفش حاجة (حتى لو الموظف غيّر أو وقف حاجة)
+    const count = async () => Number((await db.db.selectFrom('services').select((eb) => eb.fn.countAll().as('n')).executeTakeFirstOrThrow()).n);
+    const n = await count();
+    await seedMarketCatalog(db);
+    expect(await count()).toBe(n);
+    expect(MARKET_SERVICES_COUNT).toBeGreaterThan(60);
   });
 
   test('merchant self-signup: phone code, details, pending review, then approval sends an 8-digit password', async (t) => {

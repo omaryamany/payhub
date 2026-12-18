@@ -62,12 +62,11 @@ const CreateService = z.object({
   nameAr: z.string().trim().min(2).max(150), nameEn: z.string().trim().min(2).max(150), descriptionAr: description.optional(),
   kind: z.enum(['TOPUP', 'BILL', 'VOUCHER']), pricing: z.enum(['RANGE', 'PRODUCTS']).default('RANGE'), requiresInquiry: z.boolean(),
   inputLabelAr: z.string().trim().min(2).max(100), inputRegex: regex,
-  minAmount: money.optional(), maxAmount: money.optional(), customerFee: z.number().int().min(0).max(100_000).default(0),
+  minAmount: money.optional(), maxAmount: money.optional(),
   sortOrder: sortOrder.default(100),
 }).strict().refine((b) => b.pricing === 'PRODUCTS' || (b.minAmount != null && b.maxAmount != null), { message: 'الحد الأدنى والأقصى مطلوبين للمبلغ المفتوح', path: ['minAmount'] });
 const UpdateService = nonEmpty({
   status: z.enum(['ACTIVE', 'DISABLED']).optional(), minAmount: money.optional(), maxAmount: money.optional(),
-  customerFee: z.number().int().min(0).max(100_000).optional(),
   nameAr: z.string().trim().min(2).max(150).optional(), nameEn: z.string().trim().min(2).max(150).optional(),
   descriptionAr: description.nullable().optional(), pricing: z.enum(['RANGE', 'PRODUCTS']).optional(),
   inputLabelAr: z.string().trim().min(2).max(100).optional(), inputRegex: regex.optional(),
@@ -83,6 +82,19 @@ const UpdateProduct = nonEmpty({
   descriptionAr: description.nullable().optional(), price: money.optional(), sortOrder: sortOrder.optional(),
   status: z.enum(['ACTIVE', 'DISABLED']).optional(),
 });
+// الرسوم على العميل: لحد 8 بنود، النسبة لحد 50% والثابت لحد 10,000 ج
+const FeesBody = z.object({
+  fees: z.array(z.object({
+    name: z.string().trim().min(2).max(60),
+    kind: z.enum(['TAX', 'FEE']),
+    bp: z.number().int().min(0).max(5000),
+    fixed: z.number().int().min(0).max(1_000_000),
+  }).strict()).max(8),
+}).strict();
+const ReorderBody = z.object({
+  type: z.enum(['categories', 'services', 'products']),
+  ids: z.array(z.number().int().positive()).min(1).max(300),
+}).strict();
 const ProviderProductCode = z.object({ providerId: z.number().int().positive(), code: z.string().trim().max(80).nullable() }).strict();
 const RouteBody = z.object({
   providerId: z.number().int().positive(),
@@ -233,6 +245,17 @@ export class AdminCatalogController {
   async removeLogo(@Param('owner', new ZodPipe(LogoOwnerParam)) owner: z.infer<typeof LogoOwnerParam>, @Param('id', ParseIntPipe) id: number,
     @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
     await this.catalog.removeLogo(a.id, owner === 'categories' ? 'CATEGORY' : 'SERVICE', id, m);
+  }
+
+  @Put('services/:id/fees') @Perm('services.manage')
+  async fees(@Param('id', ParseIntPipe) id: number, @Body(new ZodPipe(FeesBody)) b: z.infer<typeof FeesBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    await this.catalog.setFees(a.id, id, b.fees, m);
+    return { ok: true };
+  }
+
+  @Post('reorder') @HttpCode(204) @Perm('services.manage')
+  async reorder(@Body(new ZodPipe(ReorderBody)) b: z.infer<typeof ReorderBody>, @CurrentAdmin() a: AdminPrincipal, @Meta() m: RequestMeta) {
+    await this.catalog.reorder(a.id, b.type, b.ids, m);
   }
 
   @Put('products/:id/provider-code') @Perm('services.manage')

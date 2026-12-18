@@ -184,7 +184,7 @@ export class AgentsService {
       if (a.created_by === adminId) throw Errors.makerChecker();
       const pw = tempPassword();
       await trx.updateTable('agents').set({
-        status: 'ACTIVE', kyc_reviewed_by: adminId, kyc_reviewed_at: new Date(), password_hash: await hashSecret(pw),
+        status: 'ACTIVE', kyc_reviewed_by: adminId, kyc_reviewed_at: new Date(), password_hash: await hashSecret(pw), must_change_password: true,
       }).where('id', '=', id).execute();
       await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'agent.kyc_approve', targetType: 'agent', targetId: id, meta }, trx);
       return { phone: this.crypto.decrypt(a.phone_enc, 'agents.phone'), password: pw };
@@ -263,14 +263,14 @@ export class AgentsService {
     });
   }
 
-  /** إعادة تعيين: كلمة سر مؤقتة جديدة + مسح الـ PIN + خروج من كل الأجهزة */
+  /** إعادة تعيين: كلمة سر مؤقتة جديدة (لازم يغيّرها أول دخول) + خروج من كل الأجهزة */
   async resetCredentials(adminId: number, id: number, meta: RequestMeta) {
     const pw = tempPassword();
     const a = await this.database.db.selectFrom('agents').select(['phone_enc', 'status']).where('id', '=', id).executeTakeFirst();
     if (!a) throw Errors.notFound('AGENT');
     if (a.status !== 'ACTIVE') throw Errors.conflict('NOT_ACTIVE', 'الوكيل غير مفعل');
     await this.database.db.updateTable('agents').set({
-      password_hash: await hashSecret(pw), pin_hash: null, pin_failed: 0, pin_locked_until: null, failed_logins: 0, locked_until: null,
+      password_hash: await hashSecret(pw), must_change_password: true, failed_logins: 0, locked_until: null,
     }).where('id', '=', id).execute();
     await this.tokens.revokeAll('AGENT', id, 'CREDENTIALS_RESET');
     await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'agent.credentials_reset', targetType: 'agent', targetId: id, meta });

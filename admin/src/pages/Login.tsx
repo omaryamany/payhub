@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { post } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Icon } from '../components/Icon';
+import { InstallApp } from '../components/InstallApp';
 import { ErrorBox, Field, useAction } from '../components/ui';
 
 /** الجانب الغامق في شاشة الدخول — بيفكّر الموظف هو بيدخل على إيه */
@@ -115,6 +116,7 @@ export function LoginPage() {
           </form>
         )}
       </div>
+      <div className="login-install"><InstallApp className="btn ghost sm" /></div>
       </div>
     </div>
   );

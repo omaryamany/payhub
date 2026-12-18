@@ -82,7 +82,7 @@ h1.mono { font-size: 1.5rem; letter-spacing: .02em; }
 .sidebar-foot small { color: #94a3b8; }
 .sidebar .btn.ghost { color: #cbd5e1; border-color: rgba(255, 255, 255, .16); background: transparent; }
 .sidebar .btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, .06); color: #fff; border-color: rgba(255, 255, 255, .3); }
-.content { padding: 28px 36px 48px; max-width: 1440px; width: 100%; }
+.content { padding: 28px 36px 48px; max-width: 1440px; width: 100%; min-width: 0; }
 
 /* ---------- page ---------- */
 .page-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
@@ -96,14 +96,14 @@ h1.mono { font-size: 1.5rem; letter-spacing: .02em; }
 .card.strong { border: 2px solid var(--ink); }
 .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
 .card-head a, .card-head .link { font-size: .88rem; font-weight: 600; }
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; align-items: start; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 18px; align-items: start; }
 .grid-2 > .card { margin-bottom: 0; }
 .grid-2 > div > .card + .card { margin-top: 18px; }
 .grid-2 { margin-bottom: 18px; }
 .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 18px; align-items: start; }
 .split > * { min-width: 0; }
 .split .card { margin-bottom: 18px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 14px; margin-bottom: 18px; }
 .tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; }
 .tile > span:first-child { font-size: .85rem; }
 .tile strong { font-size: 1.6rem; font-weight: 700; line-height: 1.2; }
@@ -409,11 +409,6 @@ aside .card h2 { margin-top: 0; font-size: 1.05rem; }
   .split { grid-template-columns: 1fr; }
 }
 @media (max-width: 900px) {
-  .shell { grid-template-columns: 1fr; }
-  .sidebar { position: static; height: auto; }
-  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
-  .nav-group { display: none; }
-  .content { padding: 18px; }
   .form-grid { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
   .login-wrap { grid-template-columns: 1fr; }
@@ -504,3 +499,92 @@ select.auto { width: auto; min-width: 160px; }
 label.btn input[type=file] { display: none; }
 .svc-icon.logo { background: #fff; border: 1px solid var(--border); overflow: hidden; padding: 0; }
 .svc-icon.logo img { width: 100%; height: 100%; object-fit: contain; }
+
+/* ===================================================================== الموبايل: شريط علوي + قايمة درج */
+.topbar { display: none; }
+.icon-btn { font: inherit; position: relative; display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.icon-btn:hover { background: rgba(255, 255, 255, .08); }
+.icon-btn .dot { position: absolute; top: 8px; inset-inline-end: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--ink); }
+.drawer-close { display: none; margin-inline-start: auto; color: #cbd5e1; }
+.drawer-backdrop { display: none; }
+body.no-scroll { overflow: hidden; }
+
+@media (max-width: 900px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .topbar {
+    display: flex; align-items: center; gap: 10px; position: sticky; top: 0; z-index: 30;
+    background: var(--ink); color: #fff; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top));
+  }
+  .topbar .brand { font-size: 1.05rem; padding: 0; flex: 1; }
+  .topbar .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+  .topbar-avatar { text-decoration: none; width: 34px; height: 34px; }
+  .sidebar {
+    position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 60; width: min(300px, 86vw); height: 100dvh;
+    transform: translateX(105%); transition: transform .22s ease; box-shadow: none;
+    padding-top: max(18px, env(safe-area-inset-top)); padding-bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  .sidebar.open { transform: none; box-shadow: -18px 0 48px rgba(14, 23, 38, .35); }
+  .sidebar .drawer-close { display: inline-grid; }
+  .sidebar nav a { padding: 11px 12px; }
+  .drawer-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(14, 23, 38, .45); }
+  .content { padding: 16px 14px 40px; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 640px) {
+  h1 { font-size: 1.35rem; }
+  .page-header { align-items: stretch; margin-bottom: 16px; }
+  .page-header .actions { width: 100%; }
+  .page-header .actions > .btn { flex: 1 1 auto; justify-content: center; }
+  .card { padding: 16px 14px; border-radius: 16px; }
+  .card.flush > .card-head { padding: 14px 14px 4px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tile { padding: 12px 14px; }
+  .tile strong { font-size: 1.25rem; }
+  .table { font-size: .86rem; }
+  .table th, .table td { padding: 9px 10px; }
+  .kv.cols-4 { grid-template-columns: max-content 1fr; }
+  /* النوافذ: من تحت وبعرض الشاشة */
+  .modal-backdrop { padding: 0; place-items: end stretch; }
+  .modal { width: 100%; max-height: 92dvh; border-radius: 22px 22px 0 0; padding: 18px 16px; padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+  .modal form > .btn.primary:last-child { width: 100%; justify-content: center; }
+  /* الحقول ≥16px عشان سفاري ما يعملش زووم */
+  input, select, textarea { font-size: 16px; }
+  .btn { min-height: 40px; }
+}
+
+/* ===================================================================== الكتالوج: الترتيب بالسحب */
+.cat-row { display: flex; align-items: center; gap: 4px; border-radius: 10px; }
+.cat-row > .cat-node { flex: 1; min-width: 0; }
+.subcat-wrap, .product-wrap { display: flex; flex-direction: column; gap: 4px; border-radius: 14px; }
+.subcat-wrap { flex-direction: row; align-items: center; }
+.product-wrap > .product { flex: 1; }
+[draggable='true'] { cursor: grab; }
+[draggable='true']:active { cursor: grabbing; }
+[data-dragging='true'] { opacity: .45; outline: 2px dashed var(--ink); outline-offset: 2px; }
+.move-btns { display: inline-flex; gap: 2px; flex: none; }
+.product-wrap .move-btns { justify-content: center; }
+.move-btn { font: inherit; font-weight: 700; width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); cursor: pointer; line-height: 1; }
+.move-btn:hover:not(:disabled) { border-color: var(--ink); }
+.move-btn:disabled { opacity: .35; cursor: default; }
+.arrange-hint { margin-bottom: 14px; }
+.svc-title > .move-btns { flex-direction: column; }
+.svc-title > .move-btns .move-btn { height: 24px; }
+
+/* ===================================================================== الرسوم على العميل */
+.fees-label { margin-top: 10px; }
+.chip.tiny { padding: 0 8px; font-size: .72rem; margin-inline-start: 6px; }
+.fee-lines { display: flex; flex-direction: column; gap: 10px; }
+.fee-line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0 10px; align-items: end; border: 1px solid var(--border); border-radius: 14px; padding: 12px 12px 0; margin: 0; }
+.fee-line-end { display: flex; align-items: center; gap: 6px; padding-bottom: 14px; }
+.fee-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; background: var(--surface-2); border-radius: 14px; padding: 12px 14px 0; margin-bottom: 14px; }
+.fee-preview .kv { padding: 8px 0 14px; }
+.install-steps { margin: 0 0 12px; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 640px) {
+  .fee-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .fee-line > :first-child { grid-column: 1 / -1; }
+  .fee-line-end { grid-column: 1 / -1; justify-content: space-between; }
+  .fee-preview { grid-template-columns: 1fr; }
+  .move-btn { width: 36px; height: 36px; }
+}
+.login-install { display: flex; justify-content: center; margin-top: 14px; }
+.login-install:empty { display: none; }

@@ -64,7 +64,6 @@ const ProviderCreds = z.object({
 
 const UpdateService = z.object({
   status: z.enum(['ACTIVE', 'DISABLED']).optional(), minAmount: money.optional(), maxAmount: money.optional(),
-  customerFee: z.number().int().min(0).max(100_000).optional(),
 }).strict();
 const TierCommission = z.object({ tierId: z.number().int().positive(), agentBp: z.number().int().min(0).max(2000), agentFixed: z.number().int().min(0).max(100_000) }).strict();
 

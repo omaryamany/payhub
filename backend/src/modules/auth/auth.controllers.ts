@@ -144,8 +144,8 @@ const AgentLoginBody = z.object({
 }).strict();
 const OtpBody = z.object({ challengeId: z.number().int().positive(), code: z.string().regex(/^[0-9]{6}$/), deviceUid: z.string().uuid() }).strict();
 const RefreshBody = z.object({ refreshToken: z.string().min(20).max(200), deviceUid: z.string().uuid() }).strict();
-const SetupBody = z.object({ newPassword: z.string().max(128), pin: z.string().regex(/^[0-9]{6}$/) }).strict();
-const ChangePinBody = z.object({ currentPin: z.string().regex(/^[0-9]{6}$/), newPin: z.string().regex(/^[0-9]{6}$/) }).strict();
+// الرقم السري (PIN) اتلغى — الإصدارات القديمة من التطبيق لسه بتبعته، فبيتقبل ويتجاهل
+const SetupBody = z.object({ newPassword: z.string().max(128), pin: z.string().max(10).optional() }).strict();
 
 // --------------------------------------------------------------------- تسجيل تاجر جديد من التطبيق
 const SignupStartBody = z.object({ phone }).strict();
@@ -219,16 +219,7 @@ export class AgentAuthController {
   @AllowSetup()
   @Signed()
   setup(@Body(new ZodPipe(SetupBody)) b: z.infer<typeof SetupBody>, @CurrentAgent() agent: AgentPrincipal, @Meta() meta: RequestMeta) {
-    return this.auth.completeSetup(agent.id, b.newPassword, b.pin, agent.sessionId, agent.deviceId, meta);
-  }
-
-  @Post('change-pin')
-  @HttpCode(204)
-  @AgentAuth()
-  @Signed()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  async changePin(@Body(new ZodPipe(ChangePinBody)) b: z.infer<typeof ChangePinBody>, @CurrentAgent() agent: AgentPrincipal, @Meta() meta: RequestMeta) {
-    await this.auth.changePin(agent.id, b.currentPin, b.newPin, meta);
+    return this.auth.completeSetup(agent.id, b.newPassword, agent.sessionId, agent.deviceId, meta);
   }
 
   @Post('logout')

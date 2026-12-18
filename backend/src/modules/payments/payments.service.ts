@@ -12,7 +12,7 @@ import type { ActorType, Transaction, TxStatus } from '../../common/db/types';
 import { AppError, Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
 import { cairoDayStartUtc } from '../../common/time';
-import { AgentCredentialsService } from '../auth/agent-credentials.service';
+import { computeFees, loadFeeLines } from '../catalog/fees';
 import { agentWalletCode, LedgerService, providerFloatCode, SYS } from '../ledger/ledger.service';
 import { withTimeout, type PayResult } from '../providers/adapters/provider-adapter';
 import { ProvidersService } from '../providers/providers.service';
@@ -25,7 +25,6 @@ export interface PayInput {
   amount?: number;
   /** كود الفئة (كارت/باقة) — مطلوب في خدمات الفئات الثابتة بس */
   productCode?: string;
-  pin: string;
   inquiryToken?: string;
 }
 
@@ -56,7 +55,6 @@ export class PaymentsService {
     private readonly ledger: LedgerService,
     private readonly providers: ProvidersService,
     private readonly crypto: CryptoService,
-    private readonly creds: AgentCredentialsService,
     private readonly audit: AuditService,
     private readonly risk: RiskService,
   ) {}
@@ -93,11 +91,13 @@ export class PaymentsService {
       env().JWT_AGENT_SECRET,
       { algorithm: 'HS256', expiresIn: 600, audience: 'inquiry', issuer: 'payhub' },
     );
+    const fees = computeFees(res.amountDue, (await loadFeeLines(this.database.db, [service.id])).get(service.id) ?? []);
     return {
       amountDue: res.amountDue,
       customerName: res.customerNameMasked ?? null,
       dueDate: res.dueDate ?? null,
-      fee: Number(service.customer_fee),
+      fee: fees.total,
+      feeLines: fees.lines,
       inquiryToken,
     };
   }
@@ -107,8 +107,6 @@ export class PaymentsService {
     if (!/^[0-9a-f-]{36}$/i.test(idempotencyKey)) {
       throw Errors.badRequest('IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header (UUID) مطلوب');
     }
-    await this.creds.verifyPin(agent.id, input.pin, meta);
-
     const service = await this.loadService(input.serviceCode);
     this.validateAccount(service, input.billingAccount);
     const access = await this.agentAccess(agent.id, service.id);
@@ -157,7 +155,9 @@ export class PaymentsService {
       });
     }
 
-    const fee = Number(service.customer_fee);
+    // الرسوم على العميل (ضرايب ورسوم خدمة) بتتحسب من بنود الخدمة وقت العملية وبتتحفظ معاها
+    const fees = computeFees(amount, (await loadFeeLines(this.database.db, [service.id])).get(service.id) ?? []);
+    const fee = fees.total;
     const candidates = await this.providers.route(service.id, amount);
     const route = forcedProviderId ? candidates.find((c) => c.providerId === forcedProviderId) : candidates[0];
     if (!route) throw new AppError(503, 'SERVICE_UNAVAILABLE', 'الخدمة غير متاحة حاليًا، حاول بعد شوية');
@@ -236,6 +236,8 @@ export class PaymentsService {
             billing_account_masked: mask(input.billingAccount),
             amount,
             customer_fee: fee,
+            fee_tax: fees.tax,
+            fee_breakdown: fees.lines.length ? JSON.stringify(fees.lines) : null,
             provider_commission: providerCommission,
             agent_commission: agentCommission,
             status: 'HELD',
@@ -332,7 +334,11 @@ export class PaymentsService {
           lines: [
             { accountId: hold, direction: 'D', amount: total },
             { accountId: await this.ledger.accountId(trx, providerFloatCode(tx.provider_id)), direction: 'C', amount: Number(tx.amount) - pc },
-            { accountId: await this.ledger.accountId(trx, SYS.COMMISSION_INCOME), direction: 'C', amount: pc + Number(tx.customer_fee) },
+            { accountId: await this.ledger.accountId(trx, SYS.COMMISSION_INCOME), direction: 'C', amount: pc + Number(tx.customer_fee) - Number(tx.fee_tax) },
+            // الضريبة المحصّلة من العميل مش إيراد: مستحقة التوريد
+            ...(Number(tx.fee_tax) > 0
+              ? [{ accountId: await this.ledger.accountId(trx, SYS.TAX_PAYABLE), direction: 'C' as const, amount: Number(tx.fee_tax) }]
+              : []),
           ],
         });
         if (ac > 0) {
@@ -545,7 +551,7 @@ export class PaymentsService {
       .innerJoin('agents as a', 'a.id', 't.agent_id')
       .leftJoin('service_products as sp', 'sp.id', 't.product_id')
       .select([
-        't.public_ref', 't.status', 't.amount', 't.customer_fee', 't.agent_commission', 't.billing_account_masked',
+        't.public_ref', 't.status', 't.amount', 't.customer_fee', 't.fee_breakdown', 't.agent_commission', 't.billing_account_masked',
         't.provider_ref', 't.created_at', 't.completed_at', 't.receipt_enc', 's.code as service_code', 's.name_ar as service_name',
         's.kind as service_kind', 'sp.code as product_code', 'sp.name_ar as product_name', 'a.shop_name', 'a.code as agent_code',
       ])
@@ -570,7 +576,7 @@ export function toView(t: {
   public_ref: string; status: TxStatus; amount: number; customer_fee: number; agent_commission: number;
   billing_account_masked: string; provider_ref: string | null; created_at: Date; completed_at: Date | null;
   service_code: string; service_name: string; shop_name?: string; agent_code?: string;
-  product_code?: string | null; product_name?: string | null; service_kind?: string;
+  product_code?: string | null; product_name?: string | null; service_kind?: string; fee_breakdown?: unknown;
 }) {
   const pending = ['HELD', 'SENT', 'UNKNOWN', 'MANUAL_REVIEW'].includes(t.status);
   return {
@@ -582,6 +588,7 @@ export function toView(t: {
     account: t.billing_account_masked,
     amount: Number(t.amount),
     fee: Number(t.customer_fee),
+    feeLines: feeLinesOf(t.fee_breakdown),
     total: Number(t.amount) + Number(t.customer_fee),
     commission: Number(t.agent_commission),
     providerRef: t.provider_ref,
@@ -589,6 +596,16 @@ export function toView(t: {
     completedAt: t.completed_at,
     shop: t.shop_name ? { name: t.shop_name, code: t.agent_code } : undefined,
   };
+}
+
+/** بنود الرسوم المحفوظة مع العملية (MySQL بيرجّع JSON متفكوك، وMariaDB بيرجّعه نص) */
+function feeLinesOf(raw: unknown): { name: string; kind: string; amount: number }[] {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v.map((l: { name: string; kind: string; amount: number }) => ({ name: String(l.name), kind: String(l.kind), amount: Number(l.amount) })) : [];
+  } catch {
+    return [];
+  }
 }
 
 export type TxRow = Transaction;

@@ -24,7 +24,8 @@ const PayBody = z.object({
   // مطلوب للمبلغ المفتوح والفواتير — في الكروت والباقات السعر بييجي من الفئة
   amount: z.number().int().positive().max(100_000_000).optional(),
   productCode: z.string().max(50).optional(),
-  pin: z.string().regex(/^[0-9]{6}$/),
+  // الرقم السري اتلغى — الإصدارات القديمة من التطبيق لسه بتبعته، فبيتقبل ويتجاهل
+  pin: z.string().max(10).optional(),
   inquiryToken: z.string().max(2048).optional(),
 }).strict();
 const AgentDispute = z.object({ ref: z.string().trim().regex(/^TX[A-Za-z0-9]{14}$/), reason: DisputeReason, description: z.string().trim().min(5).max(500) }).strict();

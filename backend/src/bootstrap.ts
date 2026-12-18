@@ -6,6 +6,7 @@ import type { Database } from './common/db/database';
 import type { LedgerService } from './modules/ledger/ledger.service';
 import { seedDemo } from './demo-seed';
 import { seedDemoCatalog } from './demo-catalog';
+import { seedMarketCatalog } from './market-catalog';
 import { env, isDemo } from './config/env';
 import { ensureDbSetup, runMigrations } from './db-setup';
 
@@ -53,5 +54,12 @@ export async function firstRunSetup(
     } catch (err) {
       log.error(`Demo catalog seed failed: ${(err as Error).message}`);
     }
+  }
+
+  // خدمات السوق المصري (مرة واحدة، كلها موقوفة لحد ما تتربط بمزود) — بعد الديمو عشان ما نغطّيش على كتالوجه
+  try {
+    await seedMarketCatalog(database);
+  } catch (err) {
+    log.error(`Market catalog seed failed: ${(err as Error).message}`);
   }
 }

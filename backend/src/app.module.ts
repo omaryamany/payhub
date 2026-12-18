@@ -37,7 +37,6 @@ import { RiskService } from './modules/risk/risk.service';
 import { AgentsService } from './modules/agents/agents.service';
 import { AdminAuthService } from './modules/auth/admin-auth.service';
 import { AgentAuthService } from './modules/auth/agent-auth.service';
-import { AgentCredentialsService } from './modules/auth/agent-credentials.service';
 import { AdminAuthController, AgentAuthController, AgentSignupController } from './modules/auth/auth.controllers';
 import { AgentSignupService } from './modules/agents/agent-signup.service';
 import { CatalogService } from './modules/catalog/catalog.service';
@@ -90,7 +89,7 @@ import { TopupsService } from './modules/topups/topups.service';
     AgentApiController,
   ],
   providers: [
-    AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, AgentSignupService, TopupsService, ProvidersService,
+    AdminAuthService, AgentAuthService, AgentsService, AgentSignupService, TopupsService, ProvidersService,
     CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
     RiskService, DisputesService, ReconciliationService,
     AgentControlsService, AnnouncementsService, FavoritesService, ProviderHealthService,

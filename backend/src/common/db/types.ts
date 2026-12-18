@@ -63,6 +63,7 @@ export interface AgentsTable {
   per_txn_limit: number;
   password_hash: string | null;
   pin_hash: string | null;
+  must_change_password: Generated<boolean>;
   pin_failed: Generated<number>;
   pin_locked_until: TsNull;
   failed_logins: Generated<number>;
@@ -72,6 +73,25 @@ export interface AgentsTable {
   signup_source: Generated<'ADMIN' | 'SELF'>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+export interface ServiceFeesTable {
+  id: Generated<number>;
+  service_id: number;
+  name_ar: string;
+  kind: 'TAX' | 'FEE';
+  fee_bp: number;
+  fee_fixed: number;
+  sort_order: number;
+  is_active: Generated<boolean>;
+  created_by: number | null;
+  created_at: Generated<Date>;
+}
+
+export interface CatalogSeedRunsTable {
+  name: string;
+  applied_at: Generated<Date>;
+  added: Json | null;
 }
 
 export interface AgentSignupChallengesTable {
@@ -269,6 +289,8 @@ export interface TransactionsTable {
   billing_account_masked: string;
   amount: number;
   customer_fee: number;
+  fee_tax: Generated<number>;
+  fee_breakdown: Json | null;
   provider_commission: number;
   agent_commission: number;
   status: TxStatus;
@@ -553,6 +575,8 @@ export interface DB {
   sessions: SessionsTable;
   otp_challenges: OtpChallengesTable;
   agent_signup_challenges: AgentSignupChallengesTable;
+  service_fees: ServiceFeesTable;
+  catalog_seed_runs: CatalogSeedRunsTable;
   request_nonces: RequestNoncesTable;
   providers: ProvidersTable;
   service_categories: ServiceCategoriesTable;

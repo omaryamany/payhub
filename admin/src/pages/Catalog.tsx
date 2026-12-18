@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { get, logoUrl, patch, post, put } from '../api/client';
 import { readBase64 } from './AgentControls';
@@ -14,7 +14,7 @@ interface Product {
 interface Service {
   id: number; code: string; name_ar: string; name_en: string; description_ar: string | null; kind: 'TOPUP' | 'BILL' | 'VOUCHER';
   pricing: 'RANGE' | 'PRODUCTS'; requires_inquiry: boolean; input_label_ar: string; input_regex: string; min_amount: number; max_amount: number;
-  customer_fee: number; status: string; sort_order: number; category_id: number; category: string;
+  fees: { id: number; name_ar: string; kind: 'TAX' | 'FEE'; fee_bp: number; fee_fixed: number }[]; status: string; sort_order: number; category_id: number; category: string;
   providers: Route[]; tiers: { tier_id: number; tier: string; agent_bp: number; agent_fixed: number }[]; products: Product[];
   logo: string | null;
 }
@@ -99,20 +99,116 @@ function useTree(cats: Category[] | null) {
 }
 type Tree = ReturnType<typeof useTree>;
 
+// ---------------------------------------------------------------- الترتيب بالسحب
+type DragType = 'categories' | 'services' | 'products';
+interface DragState { type: DragType; group: number; orig: number[]; ids: number[]; id: number | null }
+
+/** بيحط عناصر المجموعة بالترتيب الجديد في نفس أماكنها في القايمة */
+function applyOrder<T extends { id: number }>(list: T[], inGroup: (x: T) => boolean, ids: number[]): T[] {
+  const byId = new Map(list.map((x) => [x.id, x]));
+  let k = 0;
+  return list.map((x) => (inGroup(x) ? byId.get(ids[k++]) ?? x : x));
+}
+
+/**
+ * ترتيب الأقسام والخدمات والفئات: بالسحب على الكمبيوتر، وبأسهم فوق/تحت (للموبايل والكيبورد).
+ * الترتيب بيتغير على الشاشة أثناء السحب وبيتحفظ مرة واحدة لما تسيب.
+ */
+function useDragOrder(enabled: boolean, reload: () => Promise<unknown>, onError: (e: unknown) => void) {
+  const [d, setD] = useState<DragState | null>(null);
+
+  const save = async (cur: DragState) => {
+    if (cur.ids.join() === cur.orig.join()) return setD(null);
+    setD({ ...cur, id: null });
+    try {
+      await post('/admin/catalog/reorder', { type: cur.type, ids: cur.ids });
+      await reload();
+    } catch (e) {
+      onError(e);
+    } finally {
+      setD(null);
+    }
+  };
+
+  const bind = (type: DragType, group: number, ids: number[], id: number) => {
+    if (!enabled || ids.length < 2) return {};
+    const same = d != null && d.type === type && d.group === group;
+    return {
+      draggable: true,
+      'data-dragging': same && d!.id === id ? 'true' : undefined,
+      onDragStart: (e: DragEvent) => {
+        e.stopPropagation();
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(id));
+        setD({ type, group, orig: ids, ids, id });
+      },
+      onDragOver: (e: DragEvent) => {
+        if (!same || d!.id == null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (d!.id === id) return;
+        const next = d!.ids.filter((x) => x !== d!.id);
+        next.splice(d!.ids.indexOf(id), 0, d!.id);
+        setD({ ...d!, ids: next });
+      },
+      onDrop: (e: DragEvent) => { if (same) { e.preventDefault(); e.stopPropagation(); } },
+      onDragEnd: () => { if (d && d.id != null) void save(d); },
+    };
+  };
+
+  /** تحريك خطوة لفوق (-1) أو لتحت (+1) */
+  const move = (type: DragType, group: number, ids: number[], id: number, delta: -1 | 1) => {
+    const i = ids.indexOf(id), j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length || d) return;
+    const next = [...ids];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    void save({ type, group, orig: ids, ids: next, id: null });
+  };
+
+  return { state: d, bind, move, saving: d != null && d.id == null };
+}
+type DragOrder = ReturnType<typeof useDragOrder>;
+
+/** أسهم الترتيب (بتظهر في وضع "ترتيب") */
+function MoveButtons({ drag, type, group, ids, id, label }: { drag: DragOrder; type: DragType; group: number; ids: number[]; id: number; label: string }) {
+  const i = ids.indexOf(id);
+  return (
+    <span className="move-btns" onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="move-btn" disabled={i <= 0 || drag.saving} aria-label={`طلّع ${label} لفوق`}
+        onClick={(e) => { e.stopPropagation(); drag.move(type, group, ids, id, -1); }}>↑</button>
+      <button type="button" className="move-btn" disabled={i < 0 || i >= ids.length - 1 || drag.saving} aria-label={`نزّل ${label} لتحت`}
+        onClick={(e) => { e.stopPropagation(); drag.move(type, group, ids, id, 1); }}>↓</button>
+    </span>
+  );
+}
+
 export function ServicesPage() {
   const { can } = useAuth();
   const manage = can('services.manage');
   const services = useLoad(() => get<Service[]>('/admin/services'), []);
   const cats = useLoad(() => get<Category[]>('/admin/catalog/categories'), []);
-  const tree = useTree(cats.data);
+  const act = useAction();
+  const [arrange, setArrange] = useState(false);
+  const drag = useDragOrder(manage, () => Promise.all([services.reload(), cats.reload()]), act.setError);
+  const d = drag.state;
+  const catsView = useMemo(
+    () => (cats.data && d?.type === 'categories' ? applyOrder(cats.data, (c) => (c.parent_id ?? 0) === d.group, d.ids) : cats.data),
+    [cats.data, d],
+  );
+  const servicesView = useMemo(
+    () => (services.data && d?.type === 'services' ? applyOrder(services.data, (x) => x.category_id === d.group, d.ids) : services.data),
+    [services.data, d],
+  );
+  const tree = useTree(catsView);
+  const siblings = (c: Category) => tree.children(c.parent_id).map((x) => x.id);
+  const inCategory = (catId: number) => (servicesView ?? []).filter((x) => x.category_id === catId).map((x) => x.id);
   const [params, setParams] = useSearchParams();
   const selected = params.get('cat') ? Number(params.get('cat')) : null;
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState<
     | { kind: 'service'; s?: Service; categoryId?: number } | { kind: 'route'; s: Service; r?: Route } | { kind: 'tier'; s: Service; tierId?: number }
-    | { kind: 'category'; c?: Category; parentId?: number | null } | { kind: 'product'; s: Service; p?: Product } | null
+    | { kind: 'category'; c?: Category; parentId?: number | null } | { kind: 'product'; s: Service; p?: Product } | { kind: 'fees'; s: Service } | null
   >(null);
-  const act = useAction();
   const reload = () => { void services.reload(); void cats.reload(); };
   const close = () => setModal(null);
   const done = () => { setModal(null); reload(); };
@@ -120,7 +216,7 @@ export function ServicesPage() {
   const current = selected ? tree.byId.get(selected) ?? null : null;
   const scope = current ? new Set([current.id, ...tree.descendants(current.id)]) : null;
   const q = query.trim().toLowerCase();
-  const list = (services.data ?? []).filter((s) => (!scope || scope.has(s.category_id))
+  const list = (servicesView ?? []).filter((s) => (!scope || scope.has(s.category_id))
     && (!q || s.name_ar.includes(q) || s.code.toLowerCase().includes(q) || s.products.some((p) => p.name_ar.includes(q) || p.code.toLowerCase().includes(q))));
   const totalIn = (id: number) => (services.data ?? []).filter((s) => s.category_id === id || tree.descendants(id).includes(s.category_id)).length;
   const select = (id: number | null) => setParams(id ? { cat: String(id) } : {});
@@ -129,10 +225,18 @@ export function ServicesPage() {
     <>
       <PageHeader title="الكتالوج والعمولات" subtitle="أقسام وأقسام فرعية، الخدمات وفئاتها الثابتة (كروت وباقات)، ربط كل خدمة بالمزودين، وعمولة كل شريحة"
         actions={manage && <>
+          <button className={`btn${arrange ? ' primary' : ''}`} aria-pressed={arrange} onClick={() => setArrange(!arrange)}>
+            <Icon name="list" size={16} />{arrange ? 'خلّصت الترتيب' : 'ترتيب'}
+          </button>
           <button className="btn" onClick={() => setModal({ kind: 'category', parentId: null })}><Icon name="folder" size={16} />قسم رئيسي</button>
           <button className="btn primary" onClick={() => setModal({ kind: 'service', categoryId: current?.id })}><Icon name="plus" size={16} />خدمة</button>
         </>} />
       <ErrorBox error={services.error ?? cats.error ?? act.error} />
+      {manage && arrange && (
+        <div className="alert info small arrange-hint"><Icon name="info" />
+          <span>اسحب أي قسم أو خدمة أو فئة لمكانها الجديد (على الكمبيوتر)، أو استخدم الأسهم ↑↓. الترتيب بيتحفظ على طول وبيظهر للتجار بنفس الشكل.{q ? ' — امسح البحث عشان تقدر ترتب الخدمات.' : ''}</span>
+        </div>
+      )}
 
       <div className="catalog">
         <aside className="card cat-tree" aria-label="أقسام الكتالوج">
@@ -140,12 +244,15 @@ export function ServicesPage() {
             <Icon name="grid" size={16} /><span className="cat-name">كل الخدمات</span><span className="cat-count">{count(services.data?.length)}</span>
           </button>
           {tree.ordered.map(({ c, depth }) => (
-            <button key={c.id} className={`cat-node${selected === c.id ? ' on' : ''}${c.is_active ? '' : ' off'}`}
-              style={{ paddingInlineStart: 10 + (depth - 1) * 18 }} onClick={() => select(c.id)} title={c.is_active ? undefined : 'مخفي عن الوكلاء'}>
-              <Icon name={depth === 1 ? 'folder' : 'chevron'} size={depth === 1 ? 16 : 12} />
-              <span className="cat-name">{c.name_ar}</span>
-              <span className="cat-count">{count(totalIn(c.id))}</span>
-            </button>
+            <div key={c.id} className="cat-row" {...drag.bind('categories', c.parent_id ?? 0, siblings(c), c.id)}>
+              <button className={`cat-node${selected === c.id ? ' on' : ''}${c.is_active ? '' : ' off'}`}
+                style={{ paddingInlineStart: 10 + (depth - 1) * 18 }} onClick={() => select(c.id)} title={c.is_active ? undefined : 'مخفي عن الوكلاء'}>
+                <Icon name={depth === 1 ? 'folder' : 'chevron'} size={depth === 1 ? 16 : 12} />
+                <span className="cat-name">{c.name_ar}</span>
+                <span className="cat-count">{count(totalIn(c.id))}</span>
+              </button>
+              {manage && arrange && <MoveButtons drag={drag} type="categories" group={c.parent_id ?? 0} ids={siblings(c)} id={c.id} label={c.name_ar} />}
+            </div>
           ))}
           {cats.data?.length === 0 && <Empty>مفيش أقسام لسه</Empty>}
         </aside>
@@ -175,9 +282,12 @@ export function ServicesPage() {
               {tree.children(current.id).length > 0 && (
                 <div className="subcats">
                   {tree.children(current.id).map((c) => (
-                    <button key={c.id} className={`subcat${c.is_active ? '' : ' off'}`} onClick={() => select(c.id)}>
-                      <Icon name="folder" size={16} /><span>{c.name_ar}</span><small>{count(totalIn(c.id))} خدمة</small>
-                    </button>
+                    <div key={c.id} className="subcat-wrap" {...drag.bind('categories', current.id, siblings(c), c.id)}>
+                      <button className={`subcat${c.is_active ? '' : ' off'}`} onClick={() => select(c.id)}>
+                        <Icon name="folder" size={16} /><span>{c.name_ar}</span><small>{count(totalIn(c.id))} خدمة</small>
+                      </button>
+                      {manage && arrange && <MoveButtons drag={drag} type="categories" group={current.id} ids={siblings(c)} id={c.id} label={c.name_ar} />}
+                    </div>
                   ))}
                 </div>
               )}
@@ -192,6 +302,8 @@ export function ServicesPage() {
           {services.data && list.length === 0 && <div className="card empty">{q ? 'مفيش نتايج' : 'مفيش خدمات في القسم ده لسه'}</div>}
           {list.map((s) => (
             <ServiceCard key={s.id} s={s} tree={tree} showPath={!current || s.category_id !== current.id} manage={manage} busy={act.busy}
+              drag={drag} arrange={manage && arrange} siblings={q ? [] : inCategory(s.category_id)}
+              onFees={() => setModal({ kind: 'fees', s })}
               onEdit={() => setModal({ kind: 'service', s })}
               onToggle={() => void act.run(async () => { await patch(`/admin/catalog/services/${s.id}`, { status: s.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }); reload(); })}
               onRoute={(r) => setModal({ kind: 'route', s, r })} onTier={(tierId) => setModal({ kind: 'tier', s, tierId })}
@@ -205,15 +317,20 @@ export function ServicesPage() {
       {modal?.kind === 'tier' && <TierModal s={modal.s} tierId={modal.tierId} onClose={close} onDone={done} />}
       {modal?.kind === 'category' && <CategoryModal c={modal.c} parentId={modal.parentId} tree={tree} onClose={close} onDone={done} onLogo={reload} />}
       {modal?.kind === 'product' && <ProductModal s={modal.s} p={modal.p} onClose={close} onDone={done} />}
+      {modal?.kind === 'fees' && <FeesModal s={modal.s} onClose={close} onDone={done} />}
     </>
   );
 }
 
 // ---------------------------------------------------------------- service card
-function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRoute, onTier, onProduct, onCategory }: {
-  s: Service; tree: Tree; showPath: boolean; manage: boolean; busy: boolean; onEdit: () => void; onToggle: () => void;
+function ServiceCard({ s, tree, showPath, manage, busy, drag, arrange, siblings, onEdit, onFees, onToggle, onRoute, onTier, onProduct, onCategory }: {
+  s: Service; tree: Tree; showPath: boolean; manage: boolean; busy: boolean; drag: DragOrder; arrange: boolean; siblings: number[];
+  onEdit: () => void; onFees: () => void; onToggle: () => void;
   onRoute: (r?: Route) => void; onTier: (tierId?: number) => void; onProduct: (p?: Product) => void; onCategory: (id: number) => void;
 }) {
+  const d = drag.state;
+  const products = d?.type === 'products' && d.group === s.id ? applyOrder(s.products, () => true, d.ids) : s.products;
+  const productIds = products.map((p) => p.id);
   const activeRoutes = s.providers.filter((p) => p.status === 'ACTIVE');
   const activeProducts = s.products.filter((p) => p.status === 'ACTIVE');
   const prices = activeProducts.map((p) => p.price);
@@ -226,9 +343,10 @@ function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRout
   const hidden = s.status === 'ACTIVE' && problems.slice(0, 3).length > 0 && (activeRoutes.length === 0 || (s.pricing === 'PRODUCTS' && activeProducts.length === 0));
 
   return (
-    <article className={`card svc${s.status === 'ACTIVE' ? '' : ' off'}`}>
+    <article className={`card svc${s.status === 'ACTIVE' ? '' : ' off'}`} {...(siblings.length ? drag.bind('services', s.category_id, siblings, s.id) : {})}>
       <header className="svc-head">
         <div className="svc-title">
+          {arrange && siblings.length > 1 && <MoveButtons drag={drag} type="services" group={s.category_id} ids={siblings} id={s.id} label={s.name_ar} />}
           {s.logo
             ? <span className="svc-icon logo"><img src={logoUrl(s.logo)} alt="" /></span>
             : <span className={`svc-icon kind-${s.kind.toLowerCase()}`}><Icon name={s.kind === 'VOUCHER' ? 'card' : s.kind === 'BILL' ? 'book' : 'bolt'} size={18} /></span>}
@@ -259,7 +377,11 @@ function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRout
           {s.pricing === 'PRODUCTS'
             ? <strong>{prices.length ? `${count(prices.length)} فئة · ${money(Math.min(...prices))} — ${money(Math.max(...prices))}` : '—'}</strong>
             : <strong>{money(s.min_amount)} — {money(s.max_amount)}</strong>}
-          <small className="muted">رسوم على العميل: {s.customer_fee ? money(s.customer_fee) : 'مفيش'}</small>
+          <span className="svc-label fees-label">رسوم على العميل</span>
+          {s.fees.length
+            ? s.fees.map((f) => <div key={f.id} className="svc-line">{f.name_ar}: <strong>{commission(f.fee_bp, f.fee_fixed)}</strong>{f.kind === 'TAX' && <span className="chip tiny">ضريبة</span>}</div>)
+            : <small className="muted">مفيش</small>}
+          {manage && <button className="link small" onClick={onFees}>{s.fees.length ? 'تعديل الرسوم' : '+ رسوم أو ضريبة'}</button>}
         </div>
         <div>
           <span className="svc-label">المزودين (عمولتنا)</span>
@@ -286,14 +408,17 @@ function ServiceCard({ s, tree, showPath, manage, busy, onEdit, onToggle, onRout
 
       {s.pricing === 'PRODUCTS' && (
         <div className="products">
-          {s.products.map((p) => (
-            <button key={p.id} className={`product${p.status === 'ACTIVE' ? '' : ' off'}`} onClick={() => manage && onProduct(p)} disabled={!manage}
-              title={p.status === 'ACTIVE' ? undefined : 'موقوفة'}>
-              <span className="product-price">{money(p.price)}</span>
-              <span className="product-name">{p.name_ar}</span>
-              {p.description_ar && <small className="muted">{p.description_ar}</small>}
-              <small className="product-meta"><span className="mono">{p.code}</span>{p.sold30d > 0 && <> · {count(p.sold30d)} مبيعة/30 يوم</>}{p.status !== 'ACTIVE' && ' · موقوفة'}</small>
-            </button>
+          {products.map((p) => (
+            <div key={p.id} className="product-wrap" {...drag.bind('products', s.id, productIds, p.id)}>
+              <button className={`product${p.status === 'ACTIVE' ? '' : ' off'}`} onClick={() => manage && onProduct(p)} disabled={!manage}
+                title={p.status === 'ACTIVE' ? undefined : 'موقوفة'}>
+                <span className="product-price">{money(p.price)}</span>
+                <span className="product-name">{p.name_ar}</span>
+                {p.description_ar && <small className="muted">{p.description_ar}</small>}
+                <small className="product-meta"><span className="mono">{p.code}</span>{p.sold30d > 0 && <> · {count(p.sold30d)} مبيعة/30 يوم</>}{p.status !== 'ACTIVE' && ' · موقوفة'}</small>
+              </button>
+              {arrange && <MoveButtons drag={drag} type="products" group={s.id} ids={productIds} id={p.id} label={p.name_ar} />}
+            </div>
           ))}
           {manage && <button className="product add" onClick={() => onProduct()}><Icon name="plus" size={18} /><span>فئة جديدة</span></button>}
         </div>
@@ -319,12 +444,13 @@ function CategorySelect({ tree, value, onChange, exclude }: { tree: Tree; value:
 }
 
 function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Service; categoryId?: number; tree: Tree; onClose: () => void; onDone: () => void; onLogo: () => void }) {
+  // الخدمة الجديدة بتتحط في آخر القسم — والترتيب بعد كده بالسحب
   const [f, setF] = useState({
     code: s?.code ?? '', categoryId: String(s?.category_id ?? categoryId ?? tree.ordered[0]?.c.id ?? ''), nameAr: s?.name_ar ?? '', nameEn: s?.name_en ?? '',
     descriptionAr: s?.description_ar ?? '', kind: s?.kind ?? 'TOPUP', pricing: s?.pricing ?? 'RANGE', requiresInquiry: s?.requires_inquiry ?? false,
     inputLabelAr: s?.input_label_ar ?? 'رقم الموبايل', inputRegex: s?.input_regex ?? '^01[0125][0-9]{8}$',
     min: s && s.pricing === 'RANGE' ? egpText(s.min_amount) : '5', max: s && s.pricing === 'RANGE' ? egpText(s.max_amount) : '1000',
-    fee: s ? egpText(s.customer_fee) : '0', sortOrder: String(s?.sort_order ?? 100),
+    sortOrder: String(s?.sort_order ?? 1000),
   });
   const [sample, setSample] = useState('');
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -337,11 +463,11 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Se
     <Modal title={s ? `تعديل ${s.name_ar}` : 'خدمة جديدة'} onClose={onClose}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        const min = toPiasters(f.min), max = toPiasters(f.max), fee = toPiasters(f.fee || '0');
-        if (!Number.isFinite(fee) || (!products && ![min, max].every(Number.isFinite))) return setError(new Error('مبالغ غير صحيحة'));
+        const min = toPiasters(f.min), max = toPiasters(f.max);
+        if ((!products && ![min, max].every(Number.isFinite))) return setError(new Error('مبالغ غير صحيحة'));
         const body = {
           categoryId: Number(f.categoryId), nameAr: f.nameAr.trim(), nameEn: f.nameEn.trim(), requiresInquiry: products ? false : f.requiresInquiry,
-          inputLabelAr: f.inputLabelAr.trim(), inputRegex: f.inputRegex.trim(), customerFee: fee, sortOrder: Number(f.sortOrder),
+          inputLabelAr: f.inputLabelAr.trim(), inputRegex: f.inputRegex.trim(), sortOrder: Number(f.sortOrder),
           ...(products ? {} : { minAmount: min, maxAmount: max }),
         };
         void run(async () => {
@@ -363,7 +489,6 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Se
           <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} /></Field>
           <Field label="القسم"><CategorySelect tree={tree} value={f.categoryId} onChange={(v) => setF({ ...f, categoryId: v })} /></Field>
-          <Field label="الترتيب"><input dir="ltr" inputMode="numeric" value={f.sortOrder} onChange={set('sortOrder')} /></Field>
           <div className="span-2"><Field label="وصف قصير (اختياري)" hint="بيظهر للوكيل تحت اسم الخدمة"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
         </div>
 
@@ -382,7 +507,6 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Se
         <div className="form-grid">
           {!products && <Field label="أقل مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.min} onChange={set('min')} /></Field>}
           {!products && <Field label="أكبر مبلغ (ج)"><input dir="ltr" inputMode="decimal" required value={f.max} onChange={set('max')} /></Field>}
-          <Field label="رسوم على العميل (ج)"><input dir="ltr" inputMode="decimal" value={f.fee} onChange={set('fee')} /></Field>
           <Field label="عنوان خانة الإدخال"><input required value={f.inputLabelAr} onChange={set('inputLabelAr')} /></Field>
           <div className="span-2">
             <Field label="صيغة الرقم المقبول" hint="تبدأ بـ ^ وتنتهي بـ $ — مسموح [0-9] و{min,max} بس (من غير + أو *)">
@@ -409,7 +533,7 @@ function ServiceModal({ s, categoryId, tree, onClose, onDone, onLogo }: { s?: Se
 function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState({
     code: p?.code ?? '', nameAr: p?.name_ar ?? '', nameEn: p?.name_en ?? '', descriptionAr: p?.description_ar ?? '',
-    price: p ? egpText(p.price) : '', sortOrder: String(p?.sort_order ?? (s.products.length + 1) * 10), active: p ? p.status === 'ACTIVE' : true,
+    price: p ? egpText(p.price) : '', sortOrder: String(p?.sort_order ?? Math.max(0, ...s.products.map((x) => x.sort_order)) + 10), active: p ? p.status === 'ACTIVE' : true,
   });
   const [codes, setCodes] = useState<Record<number, string>>(() => Object.fromEntries((p?.providerCodes ?? []).map((c) => [c.providerId, c.code])));
   const { busy, error, run, setError } = useAction();
@@ -417,7 +541,6 @@ function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onCl
   const tier = s.tiers[0];
   const price = toPiasters(f.price || '0');
   const route = s.providers.find((r) => r.status === 'ACTIVE');
-  const sortField = <Field label="الترتيب" hint="الأصغر بيظهر الأول"><input dir="ltr" inputMode="numeric" value={f.sortOrder} onChange={set('sortOrder')} /></Field>;
 
   return (
     <Modal title={p ? `فئة ${p.name_ar} — ${s.name_ar}` : `فئة جديدة — ${s.name_ar}`} onClose={onClose}>
@@ -440,11 +563,9 @@ function ProductModal({ s, p, onClose, onDone }: { s: Service; p?: Product; onCl
         <div className="form-grid">
           {!p && <Field label="كود الفئة" hint="مثلًا VF_25 — مش هيتغير"><input dir="ltr" required value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>}
           <Field label="السعر (ج)" hint="اللي بيتخصم من محفظة الوكيل"><input dir="ltr" inputMode="decimal" required value={f.price} onChange={set('price')} /></Field>
-          {p && sortField}
           <Field label="الاسم بالعربي"><input required value={f.nameAr} onChange={set('nameAr')} placeholder="كارت 25 ج" /></Field>
           <Field label="الاسم بالإنجليزي"><input dir="ltr" required value={f.nameEn} onChange={set('nameEn')} placeholder="25 EGP card" /></Field>
           <div className="span-2"><Field label="تفاصيل (اختياري)" hint="مثلًا: 4 جيجا • صلاحية 30 يوم"><input value={f.descriptionAr} maxLength={255} onChange={set('descriptionAr')} /></Field></div>
-          {!p && sortField}
         </div>
         {price > 0 && route && (
           <p className="muted small">
@@ -563,7 +684,8 @@ function CategoryModal({ c, parentId, tree, onClose, onDone, onLogo }: { c?: Cat
   const [nameEn, setNameEn] = useState(c?.name_en ?? '');
   const [desc, setDesc] = useState(c?.description_ar ?? '');
   const [icon, setIcon] = useState(c?.icon ?? '');
-  const [sortOrder, setSortOrder] = useState(String(c?.sort_order ?? 100));
+  // القسم الجديد بيتحط في آخر إخواته — والترتيب بعد كده بالسحب
+  const sortOrder = c?.sort_order ?? Math.max(0, ...tree.children(parentId ?? null).map((x) => x.sort_order)) + 10;
   const [active, setActive] = useState(c?.is_active ?? true);
   const { busy, error, run } = useAction();
   // الأب المسموح: مش القسم نفسه ولا أولاده، والعمق بعد النقل ≤ 3
@@ -577,7 +699,7 @@ function CategoryModal({ c, parentId, tree, onClose, onDone, onLogo }: { c?: Cat
       <form onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
-          const body = { nameAr: nameAr.trim(), nameEn: nameEn.trim(), sortOrder: Number(sortOrder), parentId: parent ? Number(parent) : null };
+          const body = { nameAr: nameAr.trim(), nameEn: nameEn.trim(), sortOrder, parentId: parent ? Number(parent) : null };
           if (c) await patch(`/admin/catalog/categories/${c.id}`, { ...body, icon: icon.trim() || null, descriptionAr: desc.trim() || null, isActive: active });
           else await post('/admin/catalog/categories', { ...body, code: code.trim().toUpperCase(), icon: icon.trim() || undefined, descriptionAr: desc.trim() || undefined });
           onDone();
@@ -601,12 +723,108 @@ function CategoryModal({ c, parentId, tree, onClose, onDone, onLogo }: { c?: Cat
               {icon && !ICONS.some(([k]) => k === icon) && <option value={icon}>{icon}</option>}
             </select>
           </Field>
-          <Field label="الترتيب"><input dir="ltr" inputMode="numeric" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} /></Field>
         </div>
         {c && <Field label="اللوجو"><LogoField owner="categories" id={c.id} logo={c.logo} onChanged={onLogo} /></Field>}
         {c && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> القسم ظاهر للوكلاء (إخفاؤه بيخفي كل اللي جواه)</label>}
         <ErrorBox error={error} />
         <button className="btn primary" disabled={busy}>حفظ</button>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- الرسوم على العميل
+interface FeeLineForm { name: string; kind: 'TAX' | 'FEE'; pct: string; fixed: string }
+const FEE_PRESETS: FeeLineForm[] = [
+  { name: 'ضريبة القيمة المضافة', kind: 'TAX', pct: '14', fixed: '' },
+  { name: 'رسوم خدمة', kind: 'FEE', pct: '', fixed: '1' },
+  { name: 'رسوم تحصيل', kind: 'FEE', pct: '1', fixed: '' },
+];
+const MAX_FEES = 8;
+
+/** نفس معادلة السيرفر بالظبط: كل بند نسبة (مقرّبة لأقرب قرش) + ثابت */
+function feeOf(amount: number, bp: number, fixed: number) {
+  return Math.floor((amount * bp + 5_000) / 10_000) + fixed;
+}
+function parseFee(l: FeeLineForm) {
+  const pct = l.pct.trim() ? Number(l.pct.trim()) : 0;
+  const bp = Math.round(pct * 100);
+  const fixed = l.fixed.trim() ? toPiasters(l.fixed) : 0;
+  return { bp, fixed, ok: Number.isFinite(pct) && pct >= 0 && bp <= 5000 && Number.isFinite(fixed) && fixed >= 0 && (bp > 0 || fixed > 0) };
+}
+
+function FeesModal({ s, onClose, onDone }: { s: Service; onClose: () => void; onDone: () => void }) {
+  const [lines, setLines] = useState<FeeLineForm[]>(() => s.fees.map((f) => ({
+    name: f.name_ar, kind: f.kind, pct: f.fee_bp ? String(f.fee_bp / 100) : '', fixed: f.fee_fixed ? egpText(f.fee_fixed) : '',
+  })));
+  const firstPrice = s.products.find((p) => p.status === 'ACTIVE')?.price;
+  const [sample, setSample] = useState(egpText(s.pricing === 'PRODUCTS' ? firstPrice ?? 10_000 : Math.max(s.min_amount, Math.min(10_000, s.max_amount))));
+  const { busy, error, run, setError } = useAction();
+  const update = (i: number, patchLine: Partial<FeeLineForm>) => setLines((ls) => ls.map((l, k) => (k === i ? { ...l, ...patchLine } : l)));
+  const amount = toPiasters(sample || '0');
+  const preview = Number.isFinite(amount) ? lines.map((l) => { const p = parseFee(l); return p.ok ? feeOf(amount, p.bp, p.fixed) : 0; }) : [];
+  const totalFees = preview.reduce((a, b) => a + b, 0);
+  const unused = FEE_PRESETS.filter((p) => !lines.some((l) => l.name === p.name));
+
+  return (
+    <Modal title={`الرسوم على العميل — ${s.name_ar}`} onClose={onClose}>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        const fees: { name: string; kind: FeeLineForm['kind']; bp: number; fixed: number }[] = [];
+        for (const l of lines) {
+          const p = parseFee(l);
+          if (l.name.trim().length < 2) return setError(new Error('اكتب اسم كل بند'));
+          if (!p.ok) return setError(new Error(`البند "${l.name}": اكتب نسبة (لحد 50%) أو مبلغ ثابت`));
+          fees.push({ name: l.name.trim(), kind: l.kind, bp: p.bp, fixed: p.fixed });
+        }
+        void run(async () => { await put(`/admin/catalog/services/${s.id}/fees`, { fees }); onDone(); });
+      }}>
+        <p className="muted small">
+          الرسوم دي بتتضاف على المبلغ وبيدفعها العميل للتاجر، وبتتخصم من محفظة التاجر مع العملية. كل بند نسبة من المبلغ أو مبلغ ثابت أو الاتنين.
+          الضريبة بتتسجل «مستحقة التوريد» مش إيراد. التعديل بيسري على العمليات الجديدة بس.
+        </p>
+
+        {lines.length === 0 && <div className="empty small">مفيش رسوم على الخدمة دي — العميل بيدفع المبلغ بس.</div>}
+        <div className="fee-lines">
+          {lines.map((l, i) => (
+            <fieldset key={i} className="fee-line">
+              <legend className="sr-only">بند {i + 1}</legend>
+              <Field label="اسم البند"><input required maxLength={60} value={l.name} onChange={(e) => update(i, { name: e.target.value })} /></Field>
+              <Field label="النوع">
+                <select value={l.kind} onChange={(e) => update(i, { kind: e.target.value as FeeLineForm['kind'] })}>
+                  <option value="TAX">ضريبة (مستحقة التوريد)</option>
+                  <option value="FEE">رسوم (إيراد للشركة)</option>
+                </select>
+              </Field>
+              <Field label="نسبة %"><input dir="ltr" inputMode="decimal" placeholder="0" value={l.pct} onChange={(e) => update(i, { pct: e.target.value })} /></Field>
+              <Field label="مبلغ ثابت (ج)"><input dir="ltr" inputMode="decimal" placeholder="0" value={l.fixed} onChange={(e) => update(i, { fixed: e.target.value })} /></Field>
+              <div className="fee-line-end">
+                <span className="muted small">{preview[i] ? money(preview[i]) : '—'}</span>
+                <button type="button" className="btn sm ghost" aria-label={`شيل بند ${l.name || i + 1}`} onClick={() => setLines((ls) => ls.filter((_, k) => k !== i))}><Icon name="close" size={15} /></button>
+              </div>
+            </fieldset>
+          ))}
+        </div>
+
+        {lines.length < MAX_FEES && (
+          <div className="chips" style={{ margin: '10px 0 16px' }}>
+            {unused.map((p) => <button type="button" key={p.name} className="chip link" onClick={() => setLines((ls) => (ls.length < MAX_FEES && !ls.some((l) => l.name === p.name) ? [...ls, p] : ls))}>+ {p.name}{p.pct ? ` ${p.pct}%` : ''}</button>)}
+            <button type="button" className="chip link" onClick={() => setLines((ls) => (ls.length < MAX_FEES ? [...ls, { name: '', kind: 'FEE', pct: '', fixed: '' }] : ls))}>+ بند تاني</button>
+          </div>
+        )}
+
+        <div className="fee-preview">
+          <Field label="جرّب على مبلغ (ج)"><input dir="ltr" inputMode="decimal" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
+          {Number.isFinite(amount) && amount > 0 && (
+            <dl className="kv">
+              <dt>المبلغ</dt><dd>{money(amount)}</dd>
+              <dt>الرسوم</dt><dd>{money(totalFees)}</dd>
+              <dt>العميل يدفع</dt><dd><strong>{money(amount + totalFees)}</strong></dd>
+            </dl>
+          )}
+        </div>
+        <ErrorBox error={error} />
+        <button className="btn primary" disabled={busy}>حفظ الرسوم</button>
       </form>
     </Modal>
   );

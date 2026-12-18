@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { Layout } from './components/Layout';
+import { setupInstall } from './components/InstallApp';
 import { AgentDetailPage, AgentsPage } from './pages/Agents';
 import { DashboardPage } from './pages/Dashboard';
 import { ChangePasswordPage, LoginPage } from './pages/Login';
@@ -63,6 +64,8 @@ function App() {
     </Routes>
   );
 }
+
+setupInstall();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

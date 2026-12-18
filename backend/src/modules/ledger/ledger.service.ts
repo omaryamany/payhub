@@ -23,6 +23,7 @@ export const SYS = {
   COMMISSION_INCOME: 'SYS:COMMISSION_INCOME',
   AGENT_COMMISSION_EXPENSE: 'SYS:AGENT_COMMISSION_EXPENSE',
   ADJUSTMENTS: 'SYS:ADJUSTMENTS',
+  TAX_PAYABLE: 'SYS:TAX_PAYABLE',
 } as const;
 
 export const agentWalletCode = (agentId: number) => `AGENT_WALLET:${agentId}`;

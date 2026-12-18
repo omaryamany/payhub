@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../common/audit/audit.service';
-import { assertStrongPassword, assertStrongPin, hashSecret, verifySecret } from '../../common/auth/passwords';
+import { assertStrongPassword, hashSecret, verifySecret } from '../../common/auth/passwords';
 import { TokensService } from '../../common/auth/tokens.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { Database } from '../../common/db/database';
@@ -26,7 +26,7 @@ export interface DeviceInfo {
  *  - جهاز معروف ومفعّل + نفس المفتاح العام → دخول مباشر
  *  - جهاز جديد → كود OTP على موبايل الوكيل المسجل → تفعيل الجهاز
  *    (ولو عدد الأجهزة وصل للحد، الجهاز القديم بيتلغي تلقائيًا ويتسجل في الـ audit)
- *  - أول دخول بكلمة السر المؤقتة → لازم يغير كلمة السر ويعمل PIN
+ *  - أول دخول بكلمة السر المؤقتة → لازم يغير كلمة السر (مفيش رقم سري للعمليات)
  */
 @Injectable()
 export class AgentAuthService {
@@ -66,7 +66,7 @@ export class AgentAuthService {
       .where('agent_id', '=', agent.id).where('device_uid', '=', device.deviceUid).executeTakeFirst();
 
     if (existing?.status === 'ACTIVE' && existing.public_key === device.publicKey) {
-      return this.issue(agent.id, existing.id, !agent.pin_hash, meta);
+      return this.issue(agent.id, existing.id, Boolean(agent.must_change_password), meta);
     }
     if (existing?.status === 'REVOKED') {
       throw new AppError(403, 'DEVICE_REVOKED', 'الجهاز ده موقوف، تواصل مع الدعم');
@@ -117,7 +117,7 @@ export class AgentAuthService {
       }
       await trx.updateTable('otp_challenges').set({ consumed_at: new Date() }).where('id', '=', ch.id).execute();
 
-      const agent = await trx.selectFrom('agents').select(['id', 'max_devices', 'pin_hash', 'status'])
+      const agent = await trx.selectFrom('agents').select(['id', 'max_devices', 'must_change_password', 'status'])
         .where('id', '=', ch.subject_id).forUpdate().executeTakeFirstOrThrow();
       if (agent.status !== 'ACTIVE') throw Errors.forbidden();
 
@@ -136,46 +136,37 @@ export class AgentAuthService {
         actorType: 'AGENT', actorId: agent.id, action: 'agent.device_bound', targetType: 'device', targetId: device.id, meta,
         data: { revokedDevices: toRevoke.map((d) => d.id) },
       }, trx);
-      return { agentId: agent.id, deviceId: device.id, needsSetup: !agent.pin_hash };
+      return { agentId: agent.id, deviceId: device.id, needsSetup: Boolean(agent.must_change_password) };
     }).then(async (r) => {
       if ('failed' in r) throw new AppError(401, 'INVALID_OTP', 'الكود غير صحيح أو انتهى');
       return this.issue(r.agentId, r.deviceId, r.needsSetup, meta);
     });
   }
 
-  /** أول دخول: كلمة سر جديدة + PIN */
-  async completeSetup(agentId: number, newPassword: string, pin: string, sessionId: number, deviceId: number, meta: RequestMeta) {
-    const a = await this.database.db.selectFrom('agents').select(['pin_hash', 'shop_name']).where('id', '=', agentId).executeTakeFirstOrThrow();
-    if (a.pin_hash) throw Errors.conflict('ALREADY_SETUP', 'الحساب متجهز بالفعل');
+  /** أول دخول: كلمة سر جديدة بدل المؤقتة */
+  async completeSetup(agentId: number, newPassword: string, sessionId: number, deviceId: number, meta: RequestMeta) {
+    const a = await this.database.db.selectFrom('agents').select(['must_change_password']).where('id', '=', agentId).executeTakeFirstOrThrow();
+    if (!a.must_change_password) throw Errors.conflict('ALREADY_SETUP', 'الحساب متجهز بالفعل');
     assertStrongPassword(newPassword, { minLength: 8 });
-    assertStrongPin(pin);
     await this.database.db.updateTable('agents')
-      .set({ password_hash: await hashSecret(newPassword), pin_hash: await hashSecret(pin), pin_failed: 0 })
+      .set({ password_hash: await hashSecret(newPassword), must_change_password: false })
       .where('id', '=', agentId).execute();
     await this.tokens.revokeSessionFamily(sessionId, 'SETUP_COMPLETED');
     await this.audit.log({ actorType: 'AGENT', actorId: agentId, action: 'agent.setup_completed', meta });
     return this.issue(agentId, deviceId, false, meta);
   }
 
-  async changePin(agentId: number, currentPin: string, newPin: string, meta: RequestMeta) {
-    const a = await this.database.db.selectFrom('agents').select(['pin_hash']).where('id', '=', agentId).executeTakeFirstOrThrow();
-    if (!(await verifySecret(a.pin_hash, currentPin))) throw new AppError(401, 'WRONG_PIN', 'الرقم السري الحالي غير صحيح');
-    assertStrongPin(newPin);
-    await this.database.db.updateTable('agents').set({ pin_hash: await hashSecret(newPin), pin_failed: 0 }).where('id', '=', agentId).execute();
-    await this.audit.log({ actorType: 'AGENT', actorId: agentId, action: 'agent.pin_changed', meta });
-  }
-
   async refresh(refreshToken: string, deviceUid: string, meta: RequestMeta) {
     const r = await this.tokens.rotate('AGENT', refreshToken, meta);
     const row = await this.database.db.selectFrom('agents as a').innerJoin('agent_devices as d', 'd.agent_id', 'a.id')
-      .select(['a.status', 'a.pin_hash', 'd.status as dstatus', 'd.device_uid'])
+      .select(['a.status', 'a.must_change_password', 'd.status as dstatus', 'd.device_uid'])
       .where('a.id', '=', r.subjectId).where('d.id', '=', r.deviceId!).executeTakeFirst();
     if (!row || row.status !== 'ACTIVE' || row.dstatus !== 'ACTIVE' || row.device_uid !== deviceUid) {
       await this.tokens.revokeSessionFamily(r.sessionId, 'INVALID_DEVICE');
       throw Errors.unauthorized();
     }
     return {
-      accessToken: this.tokens.signAgent({ sub: String(r.subjectId), sid: r.sessionId, did: r.deviceId!, setup: !row.pin_hash }),
+      accessToken: this.tokens.signAgent({ sub: String(r.subjectId), sid: r.sessionId, did: r.deviceId!, setup: Boolean(row.must_change_password) }),
       refreshToken: r.refreshToken,
     };
   }

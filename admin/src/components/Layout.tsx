@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { get } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Icon, type IconName } from './Icon';
+import { InstallApp } from './InstallApp';
 import { count } from './ui';
 
 type CountKey = 'review' | 'topups' | 'fundings' | 'kyc' | 'disputes' | 'adjustments' | 'recon' | 'risk';
@@ -81,13 +82,38 @@ export function Layout() {
   const { me, can, logout } = useAuth();
   const counts = useNavCounts(can('dashboard.view'));
   const initial = me?.full_name?.trim().charAt(0) ?? '؟';
+  // الموبايل: القايمة درج بيطلع من الجنب، وبيتقفل مع أي تنقّل أو Esc
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { pathname } = useLocation();
+  useEffect(() => { setMenuOpen(false); }, [pathname]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    document.addEventListener('keydown', onKey);
+    document.body.classList.add('no-scroll');
+    return () => { document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll'); };
+  }, [menuOpen]);
+  const waiting = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
 
   return (
     <div className="shell">
-      <aside className="sidebar">
+      <header className="topbar">
+        <button type="button" className="icon-btn" aria-label="افتح القايمة" aria-expanded={menuOpen} aria-controls="main-sidebar" onClick={() => setMenuOpen(true)}>
+          <Icon name="list" size={22} />
+          {waiting > 0 && <span className="dot" aria-hidden />}
+        </button>
+        <div className="brand">
+          <span className="brand-mark"><Icon name="bolt" size={16} /></span>
+          PayHub
+        </div>
+        <NavLink to="/account" className="avatar topbar-avatar" aria-label="حسابي">{initial}</NavLink>
+      </header>
+      {menuOpen && <div className="drawer-backdrop" onClick={() => setMenuOpen(false)} aria-hidden />}
+      <aside id="main-sidebar" className={`sidebar${menuOpen ? ' open' : ''}`}>
         <div className="brand">
           <span className="brand-mark"><Icon name="bolt" size={18} /></span>
           PayHub
+          <button type="button" className="icon-btn drawer-close" aria-label="اقفل القايمة" onClick={() => setMenuOpen(false)}><Icon name="close" size={20} /></button>
         </div>
         <nav aria-label="القائمة الرئيسية">
           {GROUPS.map((g) => {
@@ -118,6 +144,7 @@ export function Layout() {
               <small>{me?.role_name} · حسابي</small>
             </span>
           </NavLink>
+          <InstallApp />
           <button className="btn ghost sm" onClick={() => void logout()}><Icon name="logout" size={16} />تسجيل خروج</button>
         </div>
       </aside>

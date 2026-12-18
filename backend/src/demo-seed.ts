@@ -17,7 +17,6 @@ import { agentWalletCode, LedgerService, providerFloatCode, SYS } from './module
 export const DEMO_SHOP = {
   phone: '01001234567',
   password: 'Noor2026shop',
-  pin: '471903',
   shopName: 'سوبر ماركت النور',
 };
 
@@ -138,7 +137,6 @@ export async function seedDemo(database: Database, crypto: CryptoService, ledger
   // ---------------------------------------------------------- shop + history (transaction واحدة)
   const firstAt = new Date(todayStart - 14 * 86_400_000 + 9.5 * 3_600_000);
   const passwordHash = await hashSecret(DEMO_SHOP.password);
-  const pinHash = await hashSecret(DEMO_SHOP.pin);
 
   await database.tx(async (trx: Trx) => {
     let code = '';
@@ -155,7 +153,7 @@ export async function seedDemo(database: Database, crypto: CryptoService, ledger
       phone_enc: crypto.encrypt(DEMO_SHOP.phone, 'agents.phone'), phone_hash: phoneHash, phone_last4: DEMO_SHOP.phone.slice(-4),
       address_enc: crypto.encrypt('شارع الجمهورية - بجوار المسجد الكبير', 'agents.address'), commercial_reg_enc: null,
       governorate: 'الجيزة', city: 'الدقي', tier_id: 1, status: 'ACTIVE', kyc_reviewed_by: admin.id, kyc_reviewed_at: firstAt,
-      daily_limit: 5_000_000, per_txn_limit: 500_000, password_hash: passwordHash, pin_hash: pinHash, max_devices: 5,
+      daily_limit: 5_000_000, per_txn_limit: 500_000, password_hash: passwordHash, must_change_password: false, max_devices: 5,
       created_by: admin.id, created_at: firstAt,
     }).executeTakeFirstOrThrow();
     const agentId = Number(ins.insertId);
