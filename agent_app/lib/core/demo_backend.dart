@@ -31,6 +31,12 @@ class DemoBackend {
     switch ((method, p)) {
       case ('POST', '/agent/v1/auth/login' || '/agent/v1/auth/verify-otp' || '/agent/v1/auth/refresh' || '/agent/v1/auth/setup'):
         return {'next': 'HOME', 'accessToken': 'demo', 'refreshToken': 'demo'};
+      case ('POST', '/agent/v1/signup/start'):
+        return {'challengeId': 1, 'expiresInSec': 600, 'resendAfterSec': 60};
+      case ('POST', '/agent/v1/signup/verify'):
+        return {'signupToken': 'demo-signup-token-0000000000', 'expiresInSec': 1800};
+      case ('POST', '/agent/v1/signup/complete'):
+        return {'status': 'PENDING_KYC', 'code': '48213907'};
       case ('POST', '/agent/v1/auth/logout' || '/agent/v1/auth/change-pin'):
         return {};
       case ('GET', '/agent/v1/me'):

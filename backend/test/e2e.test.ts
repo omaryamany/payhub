@@ -1263,6 +1263,65 @@ describe('PayHub end-to-end', () => {
     expect((await api('GET', '/admin/catalog/categories', { token: maker.token })).body.find((c: { id: number }) => c.id === cat.id).logo).toBeNull();
   });
 
+  test('merchant self-signup: phone code, details, pending review, then approval sends an 8-digit password', async (t) => {
+    const p = `011${String(randomInt(1e8)).padStart(8, '0')}`;
+    const nid = validNationalId();
+    let agentId = 0;
+    t.after(async () => { if (agentId) await db.db.updateTable('agents').set({ status: 'CLOSED' }).where('id', '=', agentId).execute(); });
+    const lastCode = () => smsBox.filter((s) => s.phone === p).pop()!.text;
+
+    // 1) كود على الرقم (رقم واحد بس في الرسالة)
+    const s1 = await api('POST', '/agent/v1/signup/start', { body: { phone: p } });
+    expect(s1.status).toBe(200);
+    expect(lastCode().match(/[0-9]+/g)).toHaveLength(1);
+    const code = lastCode().match(/([0-9]{6})/)![1]!;
+    expect((await api('POST', '/agent/v1/signup/start', { body: { phone: p } })).body.error.code).toBe('WAIT_BEFORE_RESEND');
+    expect((await api('POST', '/agent/v1/signup/start', { body: { phone: '0123' } })).status).toBe(400);
+
+    // 2) تأكيد الكود
+    const wrong = code === '000000' ? '111111' : '000000';
+    expect((await api('POST', '/agent/v1/signup/verify', { body: { challengeId: s1.body.challengeId, phone: p, code: wrong } })).body.error.code).toBe('INVALID_OTP');
+    expect((await api('POST', '/agent/v1/signup/verify', { body: { challengeId: s1.body.challengeId, phone: '01099999999', code } })).body.error.code).toBe('INVALID_OTP');
+    const v = await api('POST', '/agent/v1/signup/verify', { body: { challengeId: s1.body.challengeId, phone: p, code } });
+    expect(v.status).toBe(200);
+    const token = v.body.signupToken as string;
+    // الكود ما ينفعش يتستخدم تاني
+    expect((await api('POST', '/agent/v1/signup/verify', { body: { challengeId: s1.body.challengeId, phone: p, code } })).status).toBe(401);
+
+    // 3) البيانات
+    const details = { signupToken: token, phone: p, shopName: `محل تجربة ${run}`, ownerName: 'أحمد محمد علي', nationalId: nid, governorate: 'الجيزة', city: 'الدقي', address: 'شارع التحرير' };
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, governorate: 'مكان مش موجود' } })).status).toBe(400);
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, ownerName: 'أحمدمحمد' } })).status).toBe(400);
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, nationalId: '12345678901234' } })).body.error.code).toBe('INVALID_NATIONAL_ID');
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, phone: '01099999999' } })).body.error.code).toBe('SIGNUP_EXPIRED');
+    expect((await api('POST', '/agent/v1/signup/complete', { body: { ...details, signupToken: 'x'.repeat(43) } })).body.error.code).toBe('SIGNUP_EXPIRED');
+    const done = await api('POST', '/agent/v1/signup/complete', { body: details });
+    expect(done.status).toBe(201);
+    expect(done.body).toMatchObject({ status: 'PENDING_KYC', code: expect.stringMatching(/^[0-9]{8}$/) });
+    // التوكن مرة واحدة بس
+    expect((await api('POST', '/agent/v1/signup/complete', { body: details })).body.error.code).toBe('SIGNUP_EXPIRED');
+
+    const row = await db.db.selectFrom('agents').select(['id', 'status', 'signup_source', 'created_by', 'password_hash', 'phone_enc'])
+      .where('code', '=', done.body.code).executeTakeFirstOrThrow();
+    agentId = row.id;
+    expect(row).toMatchObject({ status: 'PENDING_KYC', signup_source: 'SELF', created_by: null, password_hash: null });
+    expect(row.phone_enc.toString('latin1')).not.toContain(p);
+    const ch = await db.db.selectFrom('agent_signup_challenges').select(['agent_id', 'consumed_at']).where('id', '=', s1.body.challengeId).executeTakeFirstOrThrow();
+    expect(ch.agent_id).toBe(agentId);
+
+    // الرقم بقى متسجل، والدخول قبل المراجعة بيقول إن الطلب تحت المراجعة
+    expect((await api('POST', '/agent/v1/signup/start', { body: { phone: p } })).body.error.code).toBe('PHONE_EXISTS');
+    const dev = new Device();
+    const early = await api('POST', '/agent/v1/auth/login', { body: { phone: p, password: 'anything123', deviceUid: dev.uid, publicKey: dev.pub } });
+    expect(early.body.error.code).toBe('SIGNUP_PENDING');
+
+    // الموافقة من اللوحة → كلمة سر مؤقتة 8 أرقام على رقمه
+    const ops = await adminSession('OPERATIONS');
+    const ok = await api('POST', `/admin/agents/${agentId}/kyc-approve`, { token: ops.token });
+    expect(ok.status).toBe(200);
+    expect(lastCode()).toMatch(/: [1-9][0-9]{7}\n/);
+  });
+
   test('SMS settings from the admin panel: encrypted token, validation, permissions, used for sending', async (t) => {
     const sms = app.get(SmsService);
     const calls: { body: unknown }[] = [];

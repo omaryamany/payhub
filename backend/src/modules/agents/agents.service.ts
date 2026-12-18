@@ -4,7 +4,7 @@ import { AuditService } from '../../common/audit/audit.service';
 import { hashSecret } from '../../common/auth/passwords';
 import { TokensService } from '../../common/auth/tokens.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
-import { Database, isDuplicateKey } from '../../common/db/database';
+import { Database, isDuplicateKey, type Trx } from '../../common/db/database';
 import type { AgentStatus } from '../../common/db/types';
 import { Errors } from '../../common/errors/errors';
 import type { RequestMeta } from '../../common/http/request-meta';
@@ -76,7 +76,7 @@ export class AgentsService {
       query
         .select([
           'a.id', 'a.code', 'a.shop_name', 'a.phone_last4', 'a.governorate', 'a.city', 'a.status',
-          't.name_ar as tier', 'la.balance', 'a.created_at',
+          't.name_ar as tier', 'la.balance', 'a.created_at', 'a.signup_source',
         ])
         .orderBy('a.id', 'desc')
         .limit(q.pageSize)
@@ -97,7 +97,7 @@ export class AgentsService {
       .select([
         'a.id', 'a.code', 'a.shop_name', 'a.phone_last4', 'a.governorate', 'a.city', 'a.status', 'a.tier_id',
         't.name_ar as tier', 'la.balance', 'la.overdraft_limit', 'a.daily_limit', 'a.per_txn_limit', 'a.max_devices',
-        'a.kyc_reviewed_at', 'kr.full_name as kyc_reviewed_by', 'cb.full_name as created_by', 'a.created_by as created_by_id',
+        'a.kyc_reviewed_at', 'kr.full_name as kyc_reviewed_by', 'cb.full_name as created_by', 'a.created_by as created_by_id', 'a.signup_source',
         'a.created_at', 'a.locked_until', 'a.pin_locked_until',
       ])
       .where('a.id', '=', id)
@@ -123,7 +123,12 @@ export class AgentsService {
     };
   }
 
-  async create(adminId: number, input: CreateAgentInput, meta: RequestMeta) {
+  /**
+   * إضافة وكيل (حالته PENDING_KYC لحد ما موظف تاني يراجعه).
+   * adminId = null يعني التاجر سجّل نفسه من التطبيق؛ onCreated بيتنفذ جوه نفس الـ transaction.
+   */
+  async create(adminId: number | null, input: CreateAgentInput, meta: RequestMeta,
+    onCreated?: (trx: Trx, id: number) => Promise<void>) {
     if (!isValidEgyptianNationalId(input.nationalId)) throw Errors.badRequest('INVALID_NATIONAL_ID', 'الرقم القومي غير صحيح');
     if (input.perTxnLimit > input.dailyLimit) throw Errors.badRequest('INVALID_LIMITS', 'حد العملية لازم يكون أقل من أو يساوي الحد اليومي');
     const c = this.crypto;
@@ -149,10 +154,14 @@ export class AgentsService {
             per_txn_limit: input.perTxnLimit,
             status: 'PENDING_KYC',
             created_by: adminId,
+            signup_source: adminId == null ? 'SELF' : 'ADMIN',
           }).executeTakeFirstOrThrow();
           const id = Number(r.insertId);
           await this.ledger.createAgentWallet(trx, id, input.shopName);
-          await this.audit.log({ actorType: 'ADMIN', actorId: adminId, action: 'agent.create', targetType: 'agent', targetId: id, meta }, trx);
+          await this.audit.log(adminId == null
+            ? { actorType: 'AGENT', actorId: id, action: 'agent.self_signup', targetType: 'agent', targetId: id, meta }
+            : { actorType: 'ADMIN', actorId: adminId, action: 'agent.create', targetType: 'agent', targetId: id, meta }, trx);
+          if (onCreated) await onCreated(trx, id);
           return { id, code };
         });
       } catch (e) {

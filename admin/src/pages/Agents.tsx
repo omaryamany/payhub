@@ -10,7 +10,7 @@ import {
 
 interface AgentRow {
   id: number; code: string; shop_name: string; phone_last4: string; governorate: string; city: string;
-  status: string; tier: string; balance: number; created_at: string;
+  status: string; tier: string; balance: number; created_at: string; signup_source: 'ADMIN' | 'SELF';
 }
 
 export const GOVERNORATES = [
@@ -75,7 +75,7 @@ export function AgentsPage() {
                     {canBulk && <td className="check-col"><input type="checkbox" aria-label={`تحديد ${a.shop_name}`} checked={selected.has(a.id)}
                       onChange={(e) => { const n = new Set(selected); if (e.target.checked) n.add(a.id); else n.delete(a.id); setSelected(n); }} /></td>}
                     <td><Link to={`/agents/${a.id}`} className="mono">{a.code}</Link></td>
-                    <td>{a.shop_name}</td>
+                    <td>{a.shop_name}{a.signup_source === 'SELF' && <> <span className="chip accent" title="التاجر سجّل نفسه من التطبيق">من التطبيق</span></>}</td>
                     <td className="mono" dir="ltr">*******{a.phone_last4}</td>
                     <td>{a.governorate} — {a.city}</td>
                     <td>{a.tier}</td>
@@ -153,7 +153,7 @@ interface AgentDetail {
   id: number; code: string; shop_name: string; phone_last4: string; governorate: string; city: string; status: string;
   tier_id: number; tier: string; balance: number; credit_limit: number; available: number;
   counts: { documents: number; blockedServices: number; customCommissions: number }; pending_credit: boolean; daily_limit: number; per_txn_limit: number; max_devices: number;
-  kyc_reviewed_at: string | null; kyc_reviewed_by: string | null; created_by: string | null; created_at: string;
+  kyc_reviewed_at: string | null; kyc_reviewed_by: string | null; created_by: string | null; created_at: string; signup_source: 'ADMIN' | 'SELF';
   locked_until: string | null; pin_locked_until: string | null;
   devices: { id: number; model: string | null; os_version: string | null; app_version: string | null; status: string; approved_at: string | null; last_seen_at: string | null; last_ip: string | null; revoked_reason: string | null }[];
 }
@@ -187,7 +187,7 @@ export function AgentDetailPage() {
           {a.status === 'PENDING_KYC' && can('agents.kyc') && (
             <button className="btn primary" disabled={act.busy} onClick={() => {
               const docs = a.counts.documents;
-              if (window.confirm(`${docs ? `فيه ${docs} مستند مرفوع.` : 'تنبيه: مفيش أي مستند مرفوع!'} راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للوكيل كلمة سر مؤقتة SMS.`)) {
+              if (window.confirm(`${docs ? `فيه ${docs} مستند مرفوع.` : 'تنبيه: مفيش أي مستند مرفوع!'} راجعت البطاقة والسجل التجاري والعنوان؟ هيتبعت للوكيل كلمة سر مؤقتة على رقمه (واتساب).`)) {
                 void act.run(async () => {
                   const r = await post<{ smsSent?: boolean }>(`/admin/agents/${a.id}/kyc-approve`);
                   if (r?.smsSent === false) window.alert('الوكيل اتفعّل، لكن رسالة كلمة السر ما وصلتش. استخدم "إعادة تعيين كلمة السر" بعد ما تتأكد من الـ SMS.');
@@ -220,7 +220,7 @@ export function AgentDetailPage() {
             <dt>الموبايل</dt><dd className="mono" dir="ltr">{pii?.phone ?? `*******${a.phone_last4}`}</dd>
             <dt>العنوان</dt><dd>{pii ? pii.address ?? '—' : '••••••••'}</dd>
             <dt>السجل التجاري</dt><dd>{pii ? pii.commercialRegister ?? '—' : '••••••'}</dd>
-            <dt>سجّله</dt><dd>{a.created_by ?? '—'} — {date(a.created_at)}</dd>
+            <dt>سجّله</dt><dd>{a.signup_source === 'SELF' ? 'التاجر نفسه من التطبيق (رقمه متأكد بكود)' : a.created_by ?? '—'} — {date(a.created_at)}</dd>
           </dl>
           {pii && <p className="muted small">تم تسجيل عرض البيانات في سجل التدقيق.</p>}
         </Card>

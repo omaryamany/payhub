@@ -14,3 +14,6 @@ build/
 
 # نسخة الويب المبنية من تطبيق الوكلاء (agent_app/tool/build_web.sh)
 /agent_web/
+
+# ملفات تطبيق التاجر (APK) — بتتضاف لملف النشر وقت الرفع بس
+/downloads/

@@ -46,6 +46,10 @@ export class AgentAuthService {
       .where('phone_hash', '=', this.crypto.blindIndex(phone, 'agents.phone')).executeTakeFirst();
 
     if (agent?.locked_until && agent.locked_until.getTime() > Date.now()) throw Errors.locked(agent.locked_until);
+    // تاجر سجّل من التطبيق ولسه ما اتراجعش: مالوش كلمة سر لسه
+    if (agent && agent.status === 'PENDING_KYC' && !agent.password_hash) {
+      throw new AppError(403, 'SIGNUP_PENDING', 'طلب تسجيلك لسه تحت المراجعة — أول ما يتوافق عليه هيوصلك واتساب بكلمة السر');
+    }
     const ok = await verifySecret(agent?.password_hash, password);
     if (!agent || !ok) {
       if (agent) await this.registerFailure(agent.id, agent.failed_logins, meta);

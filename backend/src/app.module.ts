@@ -38,7 +38,8 @@ import { AgentsService } from './modules/agents/agents.service';
 import { AdminAuthService } from './modules/auth/admin-auth.service';
 import { AgentAuthService } from './modules/auth/agent-auth.service';
 import { AgentCredentialsService } from './modules/auth/agent-credentials.service';
-import { AdminAuthController, AgentAuthController } from './modules/auth/auth.controllers';
+import { AdminAuthController, AgentAuthController, AgentSignupController } from './modules/auth/auth.controllers';
+import { AgentSignupService } from './modules/agents/agent-signup.service';
 import { CatalogService } from './modules/catalog/catalog.service';
 import { DashboardService } from './modules/dashboard/dashboard.service';
 import { LedgerModule } from './modules/ledger/ledger.service';
@@ -78,7 +79,7 @@ import { TopupsService } from './modules/topups/topups.service';
   ],
   controllers: [
     HealthController,
-    AdminAuthController, AgentAuthController,
+    AdminAuthController, AgentAuthController, AgentSignupController,
     DashboardController, AdminAgentsController, AdminTopupsController, AdminProvidersController, AdminServicesController,
     AdminTransactionsController, AdminLedgerController, AdminAuditController, AdminUsersController,
     AdminAdjustmentsController, AdminReportsController, AdminCatalogController, CatalogLogosController, AdminProviderSetupController, AdminMySessionsController,
@@ -89,7 +90,7 @@ import { TopupsService } from './modules/topups/topups.service';
     AgentApiController,
   ],
   providers: [
-    AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, TopupsService, ProvidersService,
+    AdminAuthService, AgentAuthService, AgentCredentialsService, AgentsService, AgentSignupService, TopupsService, ProvidersService,
     CatalogService, PaymentsService, DashboardService, AdminsService, AdjustmentsService, ReportsService,
     RiskService, DisputesService, ReconciliationService,
     AgentControlsService, AnnouncementsService, FavoritesService, ProviderHealthService,

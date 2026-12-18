@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../core/session.dart';
 import '../theme.dart';
+import 'signup_screen.dart';
 import 'widgets.dart';
 
 class SplashScreen extends StatelessWidget {
@@ -23,8 +24,8 @@ class SplashScreen extends StatelessWidget {
 }
 
 /// هيدر الشاشات قبل الدخول: خلفية داكنة + شعار + عنوان
-class _AuthScaffold extends StatelessWidget {
-  const _AuthScaffold({required this.title, required this.subtitle, required this.child, this.onBack, this.icon});
+class AuthScaffold extends StatelessWidget {
+  const AuthScaffold({super.key, required this.title, required this.subtitle, required this.child, this.onBack, this.icon});
   final String title;
   final String subtitle;
   final Widget child;
@@ -105,7 +106,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return _AuthScaffold(
+    return AuthScaffold(
       title: 'أهلاً بيك',
       subtitle: 'سجّل دخولك عشان تبدأ تشحن وتدفع فواتير عملائك',
       child: Form(
@@ -144,10 +145,22 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             const SizedBox(height: 24),
             LoadingButton(label: 'دخول', busy: _busy, onPressed: _submit, icon: Icons.login_rounded),
+            const SizedBox(height: 14),
+            Row(children: [
+              const Expanded(child: Divider()),
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('محلك مش متسجل؟', style: TextStyle(color: AppColors.text2, fontSize: 13))),
+              const Expanded(child: Divider()),
+            ]),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SignupScreen())),
+              icon: const Icon(Icons.storefront_outlined),
+              label: const Text('سجّل محل جديد'),
+            ),
             const SizedBox(height: 24),
-            const _Tip(icon: Icons.verified_user_outlined, text: 'أول دخول من موبايل جديد هيوصلك كود تفعيل في رسالة SMS على رقمك.'),
+            const AuthTip(icon: Icons.verified_user_outlined, text: 'أول دخول من موبايل جديد هيوصلك كود تفعيل واتساب على رقمك.'),
             const SizedBox(height: 8),
-            const _Tip(icon: Icons.support_agent_outlined, text: 'نسيت كلمة السر؟ كلم المندوب بتاعك أو خدمة العملاء عشان يعيدوا تعيينها.'),
+            const AuthTip(icon: Icons.support_agent_outlined, text: 'نسيت كلمة السر؟ كلم المندوب بتاعك أو خدمة العملاء عشان يعيدوا تعيينها.'),
           ]),
         ),
       ),
@@ -155,8 +168,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-class _Tip extends StatelessWidget {
-  const _Tip({required this.icon, required this.text});
+class AuthTip extends StatelessWidget {
+  const AuthTip({super.key, required this.icon, required this.text});
   final IconData icon;
   final String text;
   @override
@@ -212,9 +225,9 @@ class _OtpScreenState extends State<OtpScreen> {
   Widget build(BuildContext context) {
     final hint = Session.instance.phoneHint ?? '';
     final text = _code.text;
-    return _AuthScaffold(
+    return AuthScaffold(
       title: 'تفعيل الجهاز',
-      subtitle: 'بعتنا كود من 6 أرقام على رقمك',
+      subtitle: 'بعتنالك كود من 6 أرقام واتساب على رقمك',
       icon: Icons.sms_outlined,
       onBack: Session.instance.backToLogin,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -327,7 +340,7 @@ class _SetupScreenState extends State<SetupScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return _AuthScaffold(
+    return AuthScaffold(
       title: 'خطوة أخيرة',
       subtitle: 'اختار كلمة سر جديدة ورقم سري للعمليات',
       icon: Icons.shield_outlined,

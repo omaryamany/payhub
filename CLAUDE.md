@@ -36,7 +36,7 @@
 - فحص الأنواع: `cd backend; npx tsc --noEmit -p tsconfig.json` و `cd admin; npx tsc -b`.
 
 ## الاختبارات
-- `cd backend; npm test` (node test runner على `backend/test/e2e.test.ts`) — آخر نتيجة: **44/44**.
+- `cd backend; npm test` (node test runner على `backend/test/e2e.test.ts`) — آخر نتيجة: **45/45**.
 - **أوقف سيرفر التطوير قبل الاختبارات** (بيشارك نفس القاعدة).
 - البيانات بتفضل في القاعدة بين التشغيلات → الاختبار لازم ينضّف وراه (`t.after`) ويكون قابل للتكرار.
 - اختبار `refresh token rotation...` بيقتل جلسة الجهاز — أي اختبار جديد بيستخدم الجهاز يتحط **قبله**.
@@ -64,5 +64,8 @@
 - مرجع تصميم تطبيق التاجر (فكرة وترتيب بس، مش نسخ شكل): كاش مصر — هيدر فيه اسم المحل والرصيد + بحث، شبكة أقسام ← شركات بلوجوهات، شريط سفلي (الخدمات/السجل/المفضلة/الإشعارات/الإعدادات/المتجر).
   - اتعمل (مش متعمله commit لسه): المفضلة (`/agent/v1/favorites`)، آخر الأرقام (`/agent/v1/recent-accounts`)، لوجوهات الأقسام/الخدمات في القاعدة (`catalog_logos` + `GET /api/catalog-logos/:sha` + رفع من صفحة الكتالوج)، migration 009. ناقص: ملخص مكسب التاجر اليوم/الشهر، وعرض PIN الكارت في الإيصال.
   - تشغيل تطبيق التاجر محليًا: مسار المشروع العربي بيكسر Flutter → انسخ `agent_app` لفولدر بمسار إنجليزي وشغّل `flutter run -d web-server --web-port 8090 --dart-define=DEMO=true` (وضع العرض ببيانات وهمية من `demo_backend.dart`).
+- **تسجيل التاجر بنفسه من التطبيق** (migration 010، `agent-signup.service.ts`، `AgentSignupController` في `auth.controllers.ts`): `POST /agent/v1/signup/start` (كود 6 أرقام واتساب) ← `verify` (توكن نص ساعة) ← `complete` (بيانات المحل) → وكيل `PENDING_KYC` بـ `created_by=NULL` و`signup_source='SELF'` بحدود افتراضية (50 ألف/10 آلاف ج) وشريحة STANDARD. الدخول قبل الموافقة بيرجع `SIGNUP_PENDING`. الموافقة من اللوحة زي أي وكيل (بتبعت كلمة السر المؤقتة). اللوحة بتعلّم الوكيل بشارة "من التطبيق".
+- **بناء APK** (من النسخة الإنجليزية `agent_run`): لازم `JAVA_TOOL_OPTIONS="-Djdk.net.unixdomain.tmpdir=C:/Android/tmp -Djava.io.tmpdir=C:/Android/tmp"` (مسار الـ temp فيه مسافة وبيكسر Gradle) ثم `flutter build apk --release --obfuscate --split-debug-info=build/symbols --dart-define=API_BASE=https://agile-seagreen-woodcock-45.hostingersite.com/api`. الـ APK بيتنسخ لـ `dist/` (متجاهل في git).
+  - **صفحة التحميل** `/download` (`backend/src/common/http/downloads.ts`): بتقرا من فولدر `downloads/` (متجاهل في git): `payhub-merchant-arm64.apk` + `payhub-merchant.apk` + `meta.json`. وقت النشر لازم تتضاف لملف `app.zip` بعد `git archive` (`zip -r app.zip downloads`)، وإلا الصفحة مش هتظهر. التوقيع لسه بمفتاح الـ debug — قبل Play Store لازم keystore حقيقي.
 - أفكار مؤجلة (صاحب المشروع قال "قدام"): **متجر مستلزمات** للتجار (مكن، ورق حراري، …) يتدفع من رصيد المحفظة.
   متجر كاش مصر نفسه = سوق بين التجار لبيع/شراء رصيد المحافظ بفرق سعر — ما يتعملش غير بعد مراجعة قانونية/امتثال (تبادل رصيد محافظ بين أفراد).

@@ -1,3 +1,4 @@
+import { AgentSignupService, EGYPT_GOVERNORATES } from '../agents/agent-signup.service';
 import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -145,6 +146,46 @@ const OtpBody = z.object({ challengeId: z.number().int().positive(), code: z.str
 const RefreshBody = z.object({ refreshToken: z.string().min(20).max(200), deviceUid: z.string().uuid() }).strict();
 const SetupBody = z.object({ newPassword: z.string().max(128), pin: z.string().regex(/^[0-9]{6}$/) }).strict();
 const ChangePinBody = z.object({ currentPin: z.string().regex(/^[0-9]{6}$/), newPin: z.string().regex(/^[0-9]{6}$/) }).strict();
+
+// --------------------------------------------------------------------- تسجيل تاجر جديد من التطبيق
+const SignupStartBody = z.object({ phone }).strict();
+const SignupVerifyBody = z.object({ challengeId: z.number().int().positive(), phone, code: z.string().regex(/^[0-9]{6}$/) }).strict();
+const SignupCompleteBody = z.object({
+  signupToken: z.string().min(20).max(100),
+  phone,
+  shopName: z.string().trim().min(2).max(150),
+  ownerName: z.string().trim().min(5).max(150).refine((v) => v.split(/\s+/).length >= 2, 'اكتب الاسم ثنائي على الأقل'),
+  nationalId: z.string().regex(/^[0-9]{14}$/),
+  governorate: z.enum(EGYPT_GOVERNORATES),
+  city: z.string().trim().min(2).max(80),
+  address: z.string().trim().max(300).optional(),
+}).strict();
+
+@Controller('agent/v1/signup')
+export class AgentSignupController {
+  constructor(private readonly signup: AgentSignupService) {}
+
+  @Post('start')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  start(@Body(new ZodPipe(SignupStartBody)) b: z.infer<typeof SignupStartBody>, @Meta() meta: RequestMeta) {
+    return this.signup.start(b.phone, meta);
+  }
+
+  @Post('verify')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  verify(@Body(new ZodPipe(SignupVerifyBody)) b: z.infer<typeof SignupVerifyBody>) {
+    return this.signup.verify(b.challengeId, b.phone, b.code);
+  }
+
+  @Post('complete')
+  @HttpCode(201)
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  complete(@Body(new ZodPipe(SignupCompleteBody)) b: z.infer<typeof SignupCompleteBody>, @Meta() meta: RequestMeta) {
+    return this.signup.complete(b, meta);
+  }
+}
 
 @Controller('agent/v1/auth')
 export class AgentAuthController {

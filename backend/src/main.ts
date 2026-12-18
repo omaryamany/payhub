@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { firstRunSetup } from './bootstrap';
+import { serveDownloads } from './common/http/downloads';
 import { CryptoService } from './common/crypto/crypto.service';
 import { Database } from './common/db/database';
 import { LedgerService } from './modules/ledger/ledger.service';
@@ -42,6 +43,8 @@ export async function createApp() {
 
   // لوحة الإدارة من نفس الدومين (لو ADMIN_STATIC_DIR متحدد): نفس الأصل = الكوكي SameSite=Strict يشتغل ومفيش CORS
   // نسخة الويب من تطبيق الوكلاء تحت /app (للتجربة من المتصفح) — لازم قبل اللوحة عشان الـ SPA fallback بتاعها
+  // صفحة تحميل تطبيق التاجر (APK) على /download — قبل اللوحة عشان الـ SPA fallback
+  if (e.DOWNLOADS_DIR && existsSync(resolve(e.DOWNLOADS_DIR))) serveDownloads(app, resolve(e.DOWNLOADS_DIR));
   if (e.AGENT_WEB_DIR && existsSync(join(resolve(e.AGENT_WEB_DIR), 'index.html'))) serveAgentWeb(app, resolve(e.AGENT_WEB_DIR));
   if (e.ADMIN_STATIC_DIR) serveAdmin(app, resolve(e.ADMIN_STATIC_DIR));
 

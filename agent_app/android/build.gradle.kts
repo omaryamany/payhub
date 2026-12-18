@@ -22,3 +22,11 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+
+// بعض الإضافات (زي screen_protector) بتبني Java على 17 وKotlin على نسخة الـ JDK (21) → Gradle بيرفض.
+// نوحّد Kotlin على 17 في كل الإضافات.
+subprojects {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}

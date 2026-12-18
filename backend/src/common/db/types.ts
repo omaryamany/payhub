@@ -69,8 +69,22 @@ export interface AgentsTable {
   locked_until: TsNull;
   max_devices: Generated<number>;
   created_by: number | null;
+  signup_source: Generated<'ADMIN' | 'SELF'>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+export interface AgentSignupChallengesTable {
+  id: Generated<number>;
+  phone_hash: Buffer;
+  code_hash: Buffer;
+  token_hash: Buffer | null;
+  attempts: Generated<number>;
+  expires_at: Date;
+  verified_at: TsNull;
+  consumed_at: TsNull;
+  agent_id: number | null;
+  created_at: Generated<Date>;
 }
 
 export interface AgentDevicesTable {
@@ -538,6 +552,7 @@ export interface DB {
   agent_devices: AgentDevicesTable;
   sessions: SessionsTable;
   otp_challenges: OtpChallengesTable;
+  agent_signup_challenges: AgentSignupChallengesTable;
   request_nonces: RequestNoncesTable;
   providers: ProvidersTable;
   service_categories: ServiceCategoriesTable;
